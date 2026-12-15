@@ -57,6 +57,13 @@
   </content_rating>
 
   <releases>
+    <release version="1.1.0" date="2026-12-16">
+      <description>
+        <p>In-app camera via GStreamer for MJPEG webcams, restored desktop
+        notifications and window sizing, tray reopens the last account, and
+        WebRTC enabled where WebKitGTK supports it.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-15">
       <description>
         <p>Initial public release: multi-account WhatsApp Web client with

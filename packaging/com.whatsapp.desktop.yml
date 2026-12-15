@@ -31,4 +31,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/bintangazhar/whatsapp-client-linux.git
-        tag: v1.0.0
+        tag: v1.1.0

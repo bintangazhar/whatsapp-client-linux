@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-16
+
 ### Added
 
 - In-app camera: GStreamer capture feeding WhatsApp Web's `getUserMedia`, so
@@ -44,5 +46,6 @@ Initial public release.
 - Official WhatsApp glyph icon from the Brand Resource Center.
 - DEB packages for amd64 and arm64, and an Arch Linux PKGBUILD; the RPM is noarch.
 
-[Unreleased]: https://github.com/bintangazhar/whatsapp-client-linux/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/bintangazhar/whatsapp-client-linux/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/bintangazhar/whatsapp-client-linux/releases/tag/v1.1.0
 [1.0.0]: https://github.com/bintangazhar/whatsapp-client-linux/releases/tag/v1.0.0

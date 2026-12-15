@@ -1,6 +1,6 @@
 # Maintainer: Bintang Azhar <bintangazhar444@gmail.com>
 pkgname=whatsapp-client-linux
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Native WhatsApp client for Linux (GTK 4 + WebKitGTK 6), unofficial"
 arch=('any')

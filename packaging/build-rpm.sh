@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build whatsapp-1.0.0-1.fc45.noarch.rpm with rpmbuild.
+# Build whatsapp-1.1.0-1.fc45.noarch.rpm with rpmbuild.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TOP="$HOME/rpmbuild"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-PKG="whatsapp-1.0.0"
+PKG="whatsapp-1.1.0"
 mkdir -p "$STAGE/$PKG/data" "$TOP/SOURCES" "$TOP/RPMS/noarch" "$TOP/SRPMS"
 
 cp whatsapp LICENSE README.md "$STAGE/$PKG/"
@@ -26,4 +26,4 @@ echo
 echo "Built:"
 ls -1 "$TOP/RPMS/noarch"/whatsapp-*.noarch.rpm
 echo
-echo "Install with:  sudo dnf install $TOP/RPMS/noarch/whatsapp-1.0.0-1.fc45.noarch.rpm"
+echo "Install with:  sudo dnf install $TOP/RPMS/noarch/whatsapp-1.1.0-1.fc45.noarch.rpm"

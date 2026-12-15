@@ -50,7 +50,7 @@ except (ImportError, ValueError):
 APP_ID = "com.whatsapp.desktop"
 APP_NAME = "WhatsApp"
 WHATSAPP_URL = "https://web.whatsapp.com"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # No custom user-agent: diagnostics showed JavaScript always reports
 # WebKitGTK's built-in default regardless of the configured string,

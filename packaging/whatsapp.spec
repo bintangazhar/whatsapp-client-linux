@@ -1,5 +1,5 @@
 Name:           whatsapp
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        WhatsApp for Linux (GTK 4 + WebKitGTK)
 License:        MIT
@@ -55,6 +55,12 @@ install -Dm644 README.md %{buildroot}%{_docdir}/whatsapp/README.md
 %{_datadir}/metainfo/com.whatsapp.desktop.metainfo.xml
 
 %changelog
+* Wed Dec 16 2026 Bintang Azhar <bintangazhar444@gmail.com> - 1.1.0-1%{?dist}
+- In-app camera via GStreamer for MJPEG webcams; video-only fallback
+  when microphone capture fails.
+- Restored desktop notifications, first-launch window size, and tray
+  Open WhatsApp reopening the last active account.
+- WebRTC enabled where the system WebKitGTK supports it.
 * Tue Dec 15 2026 Bintang Azhar <bintangazhar444@gmail.com> - 1.0.0-1%{?dist}
 - Initial public release (Semantic Versioning: https://semver.org/).
 - Native GTK 4 + libadwaita + WebKitGTK 6 wrapper around WhatsApp Web

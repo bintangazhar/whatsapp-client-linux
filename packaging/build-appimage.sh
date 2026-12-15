@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build WhatsApp-1.0.0-x86_64.AppImage.
+# Build WhatsApp-1.1.0-x86_64.AppImage.
 #
 # Bundles: the app, a private copy of Python 3 + PyGObject (gi), the
 # GObject-introspection typelibs, and the GTK/libadwaita/WebKitGTK
@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 OUT="$PWD/WhatsApp-${VERSION}-x86_64.AppImage"
 STAGE="$(mktemp -d)"
 APPDIR="$STAGE/AppDir"

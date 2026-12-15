@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build whatsapp_1.0.0_<arch>.deb for Debian/Ubuntu-family distributions.
+# Build whatsapp_1.1.0_<arch>.deb for Debian/Ubuntu-family distributions.
 # Usage: build-deb.sh [amd64|arm64|armhf|...]   (default: amd64)
 # The package contents are architecture-independent (Python script plus
 # data files), so any Debian architecture can be built on any host.
@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 ARCH="${1:-amd64}"
 OUT="$PWD/whatsapp_${VERSION}_${ARCH}.deb"
 STAGE="$(mktemp -d)"

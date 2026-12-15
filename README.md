@@ -6,7 +6,7 @@
 
 **Unofficial native WhatsApp client for Linux: GTK 4 + libadwaita + WebKitGTK, no Electron.**
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://semver.org/)
+[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)](https://semver.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux-lightgrey.svg)](#requirements)
 [![Build](https://github.com/bintangazhar/whatsapp-client-linux/actions/workflows/build.yml/badge.svg)](https://github.com/bintangazhar/whatsapp-client-linux/actions/workflows/build.yml)
@@ -104,7 +104,7 @@ All packages are attached to each
 ### Option A: RPM (Fedora/RHEL family)
 
 ```bash
-sudo dnf install ./whatsapp-1.0.0-1.fc45.noarch.rpm
+sudo dnf install ./whatsapp-1.1.0-1.fc45.noarch.rpm
 ```
 
 To remove it later: `sudo dnf remove whatsapp`.
@@ -112,8 +112,8 @@ To remove it later: `sudo dnf remove whatsapp`.
 ### Option B: DEB (Ubuntu/Debian family)
 
 ```bash
-sudo apt install ./whatsapp_1.0.0_amd64.deb   # Intel/AMD 64-bit
-sudo apt install ./whatsapp_1.0.0_arm64.deb   # ARM64: Raspberry Pi, ARM servers, other AArch64 machines
+sudo apt install ./whatsapp_1.1.0_amd64.deb   # Intel/AMD 64-bit
+sudo apt install ./whatsapp_1.1.0_arm64.deb   # ARM64: Raspberry Pi, ARM servers, other AArch64 machines
 ```
 
 To remove it later: `sudo apt remove whatsapp`.
@@ -121,8 +121,8 @@ To remove it later: `sudo apt remove whatsapp`.
 ### Option C: AppImage (any distro)
 
 ```bash
-chmod +x WhatsApp-1.0.0-x86_64.AppImage
-./WhatsApp-1.0.0-x86_64.AppImage
+chmod +x WhatsApp-1.1.0-x86_64.AppImage
+./WhatsApp-1.1.0-x86_64.AppImage
 ```
 
 The AppImage bundles Python/PyGObject/GTK/WebKitGTK libraries (built with the
@@ -139,7 +139,7 @@ it in your app grid with its icon and lets you update or remove it cleanly.
 - **Gear Lever** ([Flathub](https://flathub.org/apps/details/it.mijorus.gearlever) ·
   [GitHub](https://github.com/mijorus/gearlever)): install it with
   `flatpak install flathub it.mijorus.gearlever`, then open Gear Lever and
-  drag `WhatsApp-1.0.0-x86_64.AppImage` into its window (or right-click the
+  drag `WhatsApp-1.1.0-x86_64.AppImage` into its window (or right-click the
   AppImage in your file manager and choose *Open With → Gear Lever*). Gear
   Lever integrates the app into your menu and icon theme, keeps AppImages
   organized in one folder, and can check later releases for updates. CLI
@@ -152,11 +152,11 @@ it in your app grid with its icon and lets you update or remove it cleanly.
   [GitHub releases](https://github.com/kem-a/AppManager/releases), run
   `chmod +x AppManager*.AppImage`, double-click it and drag to install
   AppManager itself. Afterwards, double-click
-  `WhatsApp-1.0.0-x86_64.AppImage` and drag it into AppManager's window: it
+  `WhatsApp-1.1.0-x86_64.AppImage` and drag it into AppManager's window: it
   moves the app to `~/Applications`, wires up the desktop entry and icon, and
   can keep it updated (including delta updates). Terminal alternative, once
-  AppManager is installed: `app-manager install /path/to/WhatsApp-1.0.0-x86_64.AppImage`,
-  and later `app-manager update /path/to/WhatsApp-1.0.0-x86_64.AppImage`.
+  AppManager is installed: `app-manager install /path/to/WhatsApp-1.1.0-x86_64.AppImage`,
+  and later `app-manager update /path/to/WhatsApp-1.1.0-x86_64.AppImage`.
 
 ### Option D: Flatpak (any distro)
 
@@ -372,7 +372,7 @@ RPM (Fedora/RHEL family):
 ```bash
 sudo dnf install rpm-build python3-gobject gtk4 libadwaita webkitgtk6.0
 ./packaging/build-rpm.sh
-# → ~/rpmbuild/RPMS/noarch/whatsapp-1.0.0-1.fc45.noarch.rpm
+# → ~/rpmbuild/RPMS/noarch/whatsapp-1.1.0-1.fc45.noarch.rpm
 ```
 
 DEB (Debian/Ubuntu family):
@@ -380,14 +380,14 @@ DEB (Debian/Ubuntu family):
 ```bash
 sudo apt install dpkg-dev
 ./packaging/build-deb.sh
-# → ./whatsapp_1.0.0_amd64.deb and ./whatsapp_1.0.0_arm64.deb (build-deb.sh arm64)
+# → ./whatsapp_1.1.0_amd64.deb and ./whatsapp_1.1.0_arm64.deb (build-deb.sh arm64)
 ```
 
 AppImage (any distro):
 
 ```bash
 ./packaging/build-appimage.sh   # downloads appimagetool if needed
-# → ./WhatsApp-1.0.0-x86_64.AppImage
+# → ./WhatsApp-1.1.0-x86_64.AppImage
 ```
 
 The AppImage bundles the interpreter, PyGObject, typelibs and the
@@ -415,7 +415,7 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/):
 - **MINOR**: backward-compatible functionality,
 - **PATCH**: backward-compatible fixes.
 
-Releases are tagged `vX.Y.Z` (e.g. `v1.0.0`) and documented in
+Releases are tagged `vX.Y.Z` (e.g. `v1.1.0`) and documented in
 [CHANGELOG.md](CHANGELOG.md) following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To cut a release:
 
