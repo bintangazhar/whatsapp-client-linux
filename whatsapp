@@ -263,6 +263,14 @@ CAMERA_START_TIMEOUT_MS = 8000
 CAMERA_HANDLER = "waCam"
 
 
+def _camlog(*args) -> None:
+    """Camera diagnostics, only with WHATSAPP_DEBUG=1 (or legacy alias)."""
+    if os.environ.get("WHATSAPP_DEBUG") == "1" or os.environ.get(
+        "WHATSAPP_NATIVE_DEBUG"
+    ) == "1":
+        print("[waCam]", *args, flush=True)
+
+
 class NativeCamera:
     """One shared camera pipeline, reference-counted by page sessions.
 
@@ -591,7 +599,7 @@ md.getUserMedia=function(c){
   if(!c.video)return origGUM(c);
   return probe().then(function(ok){
     if(!ok)return origGUM(c);
-    var audio=c.audio?origGUM({audio:c.audio}):Promise.resolve(null);
+    var audio=c.audio?origGUM({audio:c.audio}).catch(function(e){try{console.log('[waCam] audio capture failed, continuing video-only',e&&e.name)}catch(_){}return null;}):Promise.resolve(null);
     return audio.then(function(as){
       return cameraTrack().then(function(t){
         var tracks=as?as.getAudioTracks():[];tracks.push(t);return new MediaStream(tracks);
@@ -609,7 +617,7 @@ if(origEnum)md.enumerateDevices=function(){
     return list;
   });
 };
-}catch(e){}})();
+}catch(e){try{console.log('[waCam] polyfill init failed',e&&e.message)}catch(_){}}})();
 """ % {"handler": CAMERA_HANDLER}
 
 
@@ -723,6 +731,9 @@ class AccountView(Gtk.Box):
         # In-app camera: WebKitGTK's capture cannot start MJPEG webcams
         # (see NativeCamera), so video frames come from our own
         # GStreamer pipeline through the waCam message handler.
+        # ALL_FRAMES (not just TOP_FRAME): some WhatsApp flows call
+        # getUserMedia from a subframe, where a top-frame-only polyfill
+        # would never be installed.
         if NativeCamera.supported():
             try:
                 ucm = self._webview.get_user_content_manager()
@@ -734,12 +745,17 @@ class AccountView(Gtk.Box):
                     ucm.add_script(
                         WebKit.UserScript.new(
                             CAMERA_POLYFILL_JS,
-                            WebKit.UserContentInjectedFrames.TOP_FRAME,
+                            WebKit.UserContentInjectedFrames.ALL_FRAMES,
                             WebKit.UserScriptInjectionTime.START,
                         )
                     )
-            except Exception:
-                pass
+                    _camlog("handler registered, polyfill injected (all frames)")
+                else:
+                    _camlog("register_script_message_handler_with_reply returned False")
+            except Exception as exc:  # noqa: BLE001
+                _camlog("camera handler registration failed:", repr(exc))
+        else:
+            _camlog("NativeCamera.supported() is False; polyfill NOT injected")
         debug = (
             os.environ.get("WHATSAPP_DEBUG") == "1"
             or os.environ.get("WHATSAPP_NATIVE_DEBUG") == "1"  # legacy alias
@@ -1119,6 +1135,8 @@ class AccountView(Gtk.Box):
         allowed = (
             page_host == "whatsapp.com" or page_host.endswith(".whatsapp.com")
         ) and self._app.store.settings.get("perm_camera", True)
+        if op != "frame" or not (msg.get("seq") or 0):
+            _camlog("op=", op, "host=", page_host, "allowed=", allowed)
         cam = native_camera()
 
         def answer(text: str) -> None:
