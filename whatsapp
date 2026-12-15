@@ -17,6 +17,7 @@ import re
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -109,6 +110,21 @@ def migrate_legacy_profile() -> None:
     if old_state.exists() and not new_state.exists():
         new_state.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(old_state), str(new_state))
+
+
+def _previous_size(state_file: Path) -> tuple[int, int]:
+    """Last saved (width, height) for a window state file, falling back
+    to the default window size. Guards against persisting the 0x0 size
+    reported before a window is first allocated (startup saves), which
+    would otherwise reopen the window tiny on every launch."""
+    try:
+        data = json.loads(state_file.read_text())
+        w, h = int(data.get("width") or 0), int(data.get("height") or 0)
+        if w > 0 and h > 0:
+            return w, h
+    except Exception:
+        pass
+    return 1240, 820
 
 
 def slugify(name: str) -> str:
@@ -255,6 +271,18 @@ class AccountView(Gtk.Box):
         # Epiphany with defaults persists fine on the same machine.
         self._session = WebKit.NetworkSession.new(str(dd), str(cd))
         self._webview = WebKit.WebView(network_session=self._session)
+        # Required for WebKitGTK to deliver page notifications to the
+        # "notification" signal at all (present since 1.0.0; removing it
+        # during the defaults cleanup broke desktop notifications).
+        try:
+            wa_origin = WebKit.SecurityOrigin.new(
+                "https", "web.whatsapp.com", 443
+            )
+            self._webview.get_context().initialize_notification_permissions(
+                [wa_origin], []
+            )
+        except Exception:
+            pass
         settings = self._webview.get_settings()
         settings.set_enable_media_stream(True)          # camera / mic for calls
         # Software compositing: with hardware acceleration the GL/DMA-BUF
@@ -268,6 +296,30 @@ class AccountView(Gtk.Box):
         except Exception:
             pass
         settings.set_enable_javascript(True)
+        # WebKitGTK does not persist notification-permission decisions
+        # across restarts, so WhatsApp re-shows its "notifications are
+        # off" banner on every cold start even after granting. When the
+        # toggle is on, present the permission as already granted to
+        # the page (main world, before page scripts run). Actual
+        # delivery is still gated by _on_permission_request.
+        if self._app.store.settings.get("perm_notifications", True):
+            try:
+                notif_script = WebKit.UserScript.new(
+                    "try{Object.defineProperty(Notification,'permission',"
+                    "{configurable:true,get:function(){return 'granted'}});"
+                    "Notification.requestPermission=function(){"
+                    "return Promise.resolve('granted')};"
+                    "if(navigator.permissions&&navigator.permissions.query){"
+                    "var oq=navigator.permissions.query.bind(navigator.permissions);"
+                    "navigator.permissions.query=function(q){"
+                    "return q&&q.name==='notifications'"
+                    "?Promise.resolve({state:'granted',onchange:null}):oq(q)}}}catch(e){}",
+                    WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                    WebKit.UserScriptInjectionTime.START,
+                )
+                self._webview.get_user_content_manager().add_script(notif_script)
+            except Exception:
+                pass
         # Keep pages in the back/forward cache so navigation and
         # returning to a page restore instantly instead of reloading.
         try:
@@ -278,6 +330,27 @@ class AccountView(Gtk.Box):
         # Like Epiphany web apps: leave can-open-windows-automatically
         # at its default (off) so page popups never trigger our create
         # handler mid-load.
+        # Workaround for WebKitGTK MJPG caps handling (GST_DEBUG shows
+        # "Failed to get the video resolution" and the WA camera then
+        # hangs on its spinner while frames flow): simplify WA's
+        # getUserMedia video constraints to plain `true` so the capture
+        # backend negotiates its default format instead of the MJPG
+        # caps whose missing format field breaks track startup.
+        if self._app.store.settings.get("perm_camera", True):
+            try:
+                gum_script = WebKit.UserScript.new(
+                    "(function(){try{var md=navigator.mediaDevices;"
+                    "if(md&&md.getUserMedia){var orig=md.getUserMedia.bind(md);"
+                    "md.getUserMedia=function(c){try{"
+                    "if(c&&c.video&&typeof c.video==='object')"
+                    "c=Object.assign({},c,{video:true})}catch(e){}"
+                    "return orig(c)}}}catch(e){}})()",
+                    WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                    WebKit.UserScriptInjectionTime.START,
+                )
+                self._webview.get_user_content_manager().add_script(gum_script)
+            except Exception:
+                pass
         debug = (
             os.environ.get("WHATSAPP_DEBUG") == "1"
             or os.environ.get("WHATSAPP_NATIVE_DEBUG") == "1"  # legacy alias
@@ -506,31 +579,60 @@ class AccountView(Gtk.Box):
         return True
 
     def _on_notification(self, _view, notification) -> bool:
-        """Forward a WhatsApp Web notification to the desktop
-        notification server. Clicking it opens this account's page
-        (via the app.open-account action)."""
+        """Forward a WhatsApp Web notification to the desktop via a
+        direct org.freedesktop.Notifications.Notify call with an
+        explicit "WhatsApp" app name (Gio's send_notification derives
+        a lowercase fallback name for script-based apps). Clicking the
+        notification opens this account (ActionInvoked -> app handler).
+        Falls back to Gio.Notification if D-Bus is unavailable."""
         try:
             title = notification.get_title() or self._display_name()
             body = notification.get_body() or ""
         except Exception:
             return True
         try:
-            desktop_notif = Gio.Notification.new(title)
-            if body:
-                desktop_notif.set_body(body)
-            set_action = getattr(
-                desktop_notif,
-                "set_default_action_and_target_value",
-                None,
-            ) or desktop_notif.set_default_action_and_target
-            set_action("app.open-account", GLib.Variant("s", self._account_id))
-            self._notif_seq += 1
-            self._app.send_notification(
-                f"{APP_ID}-msg-{self._account_id}-{self._notif_seq}",
-                desktop_notif,
+            conn = self._app.get_dbus_connection()
+            if conn is None:
+                raise RuntimeError("no dbus connection")
+            self._app._ensure_notif_signal_subscription(conn)
+            result = conn.call_sync(
+                "org.freedesktop.Notifications",
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "Notify",
+                GLib.Variant(
+                    "(susssasa{sv}i)",
+                    (
+                        APP_NAME, 0, APP_ID, title, body,
+                        ["default", "Open"],
+                        {"desktop-entry": GLib.Variant("s", APP_ID)},
+                        -1,
+                    ),
+                ),
+                GLib.VariantType.new("(u)"),
+                Gio.DBusCallFlags.NONE, 5000, None,
             )
+            if len(self._app._notif_accounts) > 200:
+                self._app._notif_accounts.clear()
+            self._app._notif_accounts[int(result.unpack()[0])] = self._account_id
         except Exception:
-            pass
+            try:
+                desktop_notif = Gio.Notification.new(title)
+                if body:
+                    desktop_notif.set_body(body)
+                set_action = getattr(
+                    desktop_notif,
+                    "set_default_action_and_target_value",
+                    None,
+                ) or desktop_notif.set_default_action_and_target
+                set_action("app.open-account", GLib.Variant("s", self._account_id))
+                self._notif_seq += 1
+                self._app.send_notification(
+                    f"{APP_ID}-msg-{self._account_id}-{self._notif_seq}",
+                    desktop_notif,
+                )
+            except Exception:
+                pass
         return True
 
     def _on_decide_policy(self, _view, decision, decision_type) -> bool:
@@ -548,7 +650,11 @@ class AccountView(Gtk.Box):
             decision.ignore()
             return True
         if is_main_frame and not is_internal_url(uri):
-            self._open_external(uri)
+            # Only real web links go to the system browser. Other
+            # schemes (browser-internal settings pages etc.) are
+            # ignored silently instead of producing GTK link errors.
+            if urlparse(uri).scheme in ("http", "https"):
+                self._open_external(uri)
             decision.ignore()
             return True
         return False
@@ -562,7 +668,11 @@ class AccountView(Gtk.Box):
             uri = action.get_request().get_uri() or ""
         except Exception:
             return None
-        if uri and not is_internal_url(uri):
+        if (
+            uri
+            and not is_internal_url(uri)
+            and urlparse(uri).scheme in ("http", "https")
+        ):
             self._open_external(uri)
         return None
 
@@ -936,7 +1046,9 @@ class StandaloneWindow(_WindowCommonMixin, Adw.ApplicationWindow):
     def _load_window_state(self) -> None:
         try:
             data = json.loads(self._state_file().read_text())
-            self.set_default_size(int(data["width"]), int(data["height"]))
+            w, h = int(data.get("width") or 0), int(data.get("height") or 0)
+            if w > 0 and h > 0:
+                self.set_default_size(w, h)
             self._borderless = bool(data.get("borderless", False))
             if data.get("maximized"):
                 GLib.idle_add(lambda: (self.maximize(), False)[1])
@@ -946,11 +1058,14 @@ class StandaloneWindow(_WindowCommonMixin, Adw.ApplicationWindow):
     def _save_window_state(self) -> None:
         try:
             self._state_file().parent.mkdir(parents=True, exist_ok=True)
+            width, height = self.get_width(), self.get_height()
+            if width <= 0 or height <= 0:
+                width, height = _previous_size(self._state_file())
             self._state_file().write_text(
                 json.dumps(
                     {
-                        "width": self.get_width(),
-                        "height": self.get_height(),
+                        "width": width,
+                        "height": height,
                         "maximized": self.is_maximized(),
                         "borderless": self._borderless,
                     }
@@ -1267,7 +1382,9 @@ class MainWindow(_WindowCommonMixin, Adw.ApplicationWindow):
     def _load_window_state(self) -> None:
         try:
             data = json.loads(self._state_file().read_text())
-            self.set_default_size(int(data["width"]), int(data["height"]))
+            w, h = int(data.get("width") or 0), int(data.get("height") or 0)
+            if w > 0 and h > 0:
+                self.set_default_size(w, h)
             self._borderless = bool(data.get("borderless", False))
             self._last_account_id = data.get("last_account")
             self._restore_open = data.get("open_accounts") or []
@@ -1280,11 +1397,14 @@ class MainWindow(_WindowCommonMixin, Adw.ApplicationWindow):
     def _save_window_state(self) -> None:
         try:
             self._state_file().parent.mkdir(parents=True, exist_ok=True)
+            width, height = self.get_width(), self.get_height()
+            if width <= 0 or height <= 0:
+                width, height = _previous_size(self._state_file())
             self._state_file().write_text(
                 json.dumps(
                     {
-                        "width": self.get_width(),
-                        "height": self.get_height(),
+                        "width": width,
+                        "height": height,
                         "maximized": self.is_maximized(),
                         "borderless": self._borderless,
                         "last_account": self._last_account_id,
@@ -1660,7 +1780,7 @@ class TrayIcon:
     def _build_menu(self):
         """Build the tray menu layout.
 
-            Open WhatsApp                  (default account, one click)
+            Open WhatsApp                  (last-used account, one click)
             Accounts >                     (accordion selector, multi-account)
                <account>  (checkmark = window open, unread count shown)
                -----
@@ -1768,10 +1888,9 @@ class TrayIcon:
         )
 
         if accounts:
-            default = accounts[0]
             add(
                 ID_OPEN_DEFAULT, "Open WhatsApp",
-                lambda a=default: app.open_account(a),
+                lambda: app.open_account(app.last_active_account()),
             )
             add(ID_SEP_AFTER_OPEN, separator=True)
         if len(accounts) > 1:
@@ -1906,10 +2025,43 @@ class WhatsAppApp(Adw.Application):
         self._views: dict[str, AccountView] = {}
         self._main_window: MainWindow | None = None
         self._detached: dict[str, StandaloneWindow] = {}
+        self._notif_accounts: dict[int, str] = {}
+        self._notif_signal_connected: bool = False
         # Notification clicks land here: app.open-account <account-id>
         open_action = Gio.SimpleAction.new("open-account", GLib.VariantType.new("s"))
         open_action.connect("activate", self._on_open_account_action)
         self.add_action(open_action)
+
+    def _ensure_notif_signal_subscription(self, conn) -> None:
+        if self._notif_signal_connected:
+            return
+        try:
+            conn.signal_subscribe(
+                "org.freedesktop.Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                "/org/freedesktop/Notifications",
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self._on_notif_action_invoked,
+                None,
+            )
+            self._notif_signal_connected = True
+        except Exception:
+            pass
+
+    def _on_notif_action_invoked(self, _c, _s, _p, _i, _sig, params, _ud) -> None:
+        try:
+            notif_id, action_key = params.unpack()
+        except Exception:
+            return
+        if action_key != "default":
+            return
+        account_id = self._notif_accounts.pop(int(notif_id), None)
+        if account_id:
+            account = self.store.get(account_id)
+            if account is not None:
+                self.open_account(account)
 
     def _on_open_account_action(self, _action, param) -> None:
         if param is None:
@@ -2104,6 +2256,19 @@ class WhatsAppApp(Adw.Application):
             self._main_window = MainWindow(self)
         return self._main_window
 
+    def last_active_account(self) -> dict:
+        """The account shown last (persisted in main.json): the main
+        window's current/last page, falling back to the first account.
+        Used by tray 'Open WhatsApp' so it reopens the last profile
+        instead of always the first one."""
+        main = self._main_window
+        last_id = getattr(main, "_last_account_id", None) if main is not None else None
+        if last_id:
+            found = self.store.find(last_id)
+            if found is not None:
+                return found
+        return self.store.accounts[0]
+
     def open_account(self, account: dict, new_window: bool = False) -> AccountView:
         """Show an account: switch to its page in the main window, or
         present its detached window if it was opened in a new window."""
@@ -2128,6 +2293,53 @@ class WhatsAppApp(Adw.Application):
         host.set_visible(True)
         self.refresh_tray()  # a window is visible now: offer "Minimize to tray"
         return view
+
+    def _chromium_binary(self) -> str | None:
+        for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+            found = shutil.which(name)
+            if found:
+                return found
+        return None
+
+    def open_in_chrome(self, account: dict, parent=None) -> None:
+        """Open this account in the system Chrome/Chromium in app mode
+        with a dedicated per-account profile directory. Chrome's engine
+        handles this machine's MJPG camera (and persistence) correctly,
+        unlike WebKitGTK — see Manage accounts' Chrome button."""
+        exe = self._chromium_binary()
+        if exe is None:
+            dialog = Adw.AlertDialog(
+                heading="No Chrome or Chromium found",
+                body=(
+                    "Install Google Chrome or Chromium to open this "
+                    "account in Chrome."
+                ),
+            )
+            dialog.add_response("ok", "OK")
+            dialog.present(parent)
+            return
+        profile_dir = data_profiles_dir() / f"{account['id']}-chrome"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.Popen(
+                [
+                    exe,
+                    f"--user-data-dir={profile_dir}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    f"--app={WHATSAPP_URL}",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception as exc:
+            dialog = Adw.AlertDialog(
+                heading="Could not launch Chrome", body=str(exc)
+            )
+            dialog.add_response("ok", "OK")
+            dialog.present(parent)
 
     def open_detached(self, account: dict) -> AccountView:
         """Open an account in its own top-level window by *reparenting*
@@ -2615,6 +2827,17 @@ class WhatsAppApp(Adw.Application):
                     lambda *_a, a=account: self.open_detached(a),
                 )
                 row_box.append(detach_btn)
+                chrome_btn = Gtk.Button(
+                    icon_name="web-browser-symbolic",
+                    tooltip_text="Open in Chrome (working camera)",
+                )
+                chrome_btn.add_css_class("flat")
+                chrome_btn.set_valign(Gtk.Align.CENTER)
+                chrome_btn.connect(
+                    "clicked",
+                    lambda *_a, a=account: self.open_in_chrome(a, parent),
+                )
+                row_box.append(chrome_btn)
                 remove_btn = Gtk.Button(
                     icon_name="user-trash-symbolic", tooltip_text="Remove"
                 )
