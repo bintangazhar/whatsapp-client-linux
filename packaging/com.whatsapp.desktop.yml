@@ -1,0 +1,34 @@
+# Flatpak manifest for WhatsApp (unofficial Linux client).
+# Build locally with:  flatpak-builder build-dir packaging/com.whatsapp.desktop.yml
+# The GNOME runtime ships Python 3 + PyGObject and WebKitGTK 6, which is
+# everything this app needs; only our own single-file program is built here.
+app-id: com.whatsapp.desktop
+runtime: org.gnome.Platform
+runtime-version: "49"
+sdk: org.gnome.Sdk
+command: whatsapp
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --device=all
+  - --filesystem=xdg-download
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.kde.StatusNotifierItem.*
+modules:
+  - name: whatsapp
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 whatsapp /app/bin/whatsapp
+      - install -Dm644 data/com.whatsapp.desktop /app/share/applications/com.whatsapp.desktop.desktop
+      - install -Dm644 data/com.whatsapp.desktop.metainfo.xml /app/share/metainfo/com.whatsapp.desktop.metainfo.xml
+      - install -Dm644 data/com.whatsapp.desktop.svg /app/share/icons/hicolor/scalable/apps/com.whatsapp.desktop.svg
+      - install -Dm644 data/com.whatsapp.desktop-symbolic.svg /app/share/icons/hicolor/scalable/apps/com.whatsapp.desktop-symbolic.svg
+      - install -Dm644 data/com.whatsapp.desktop.png /app/share/icons/hicolor/256x256/apps/com.whatsapp.desktop.png
+    sources:
+      - type: git
+        url: https://github.com/bintangazhar/whatsapp-client-linux.git
+        tag: v1.0.0

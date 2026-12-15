@@ -1,0 +1,27 @@
+# Maintainer: Bintang Azhar <bintangazhar444@gmail.com>
+pkgname=whatsapp-client-linux
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Native WhatsApp client for Linux (GTK 4 + WebKitGTK 6), unofficial"
+arch=('any')
+url="https://github.com/bintangazhar/whatsapp-client-linux"
+license=('MIT')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'webkit2gtk-6.0' 'adwaita-icon-theme')
+makedepends=('git')
+source=("git+https://github.com/bintangazhar/whatsapp-client-linux.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -Dm755 whatsapp "$pkgdir/usr/bin/whatsapp"
+    install -Dm644 data/com.whatsapp.desktop \
+        "$pkgdir/usr/share/applications/com.whatsapp.desktop"
+    install -Dm644 data/com.whatsapp.desktop.metainfo.xml \
+        "$pkgdir/usr/share/metainfo/com.whatsapp.desktop.metainfo.xml"
+    install -Dm644 data/com.whatsapp.desktop.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.whatsapp.desktop.svg"
+    install -Dm644 data/com.whatsapp.desktop-symbolic.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.whatsapp.desktop-symbolic.svg"
+    install -Dm644 data/com.whatsapp.desktop.png \
+        "$pkgdir/usr/share/icons/hicolor/256x256/apps/com.whatsapp.desktop.png"
+}

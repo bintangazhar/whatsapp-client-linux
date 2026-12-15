@@ -1,0 +1,2831 @@
+#!/usr/bin/env python3
+"""WhatsApp for Linux.
+
+A native GTK 4 / libadwaita / WebKitGTK 6 wrapper around WhatsApp Web.
+No Electron, no bundled Chromium: it uses the system WebKitGTK shipped
+by modern Linux distributions (Fedora, Ubuntu, Debian, Arch, …), follows
+the system dark/light style, keeps
+your login in a persistent profile, and installs as a normal desktop app
+with an icon, dock entry and unread count in the title bar.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("WebKit", "6.0")
+gi.require_version("Pango", "1.0")
+
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, WebKit  # noqa: E402
+
+# Internal reverse-DNS application ID required by GNOME/Gio. The
+# user-visible name is APP_NAME ("WhatsApp") and the binary is `whatsapp`.
+APP_ID = "com.whatsapp.desktop"
+APP_NAME = "WhatsApp"
+WHATSAPP_URL = "https://web.whatsapp.com"
+VERSION = "1.0.0"
+
+# No custom user-agent: diagnostics showed JavaScript always reports
+# WebKitGTK's built-in default regardless of the configured string,
+# and GNOME Web (Epiphany) persists WhatsApp sessions with defaults.
+
+# Hosts allowed to navigate inside the app. Anything else opened from a
+# link (main-frame navigation) goes to the system browser instead.
+# Only WhatsApp's own infrastructure stays inside the app. Everything
+# else a user clicks (social links, YouTube, news, ...) opens in the
+# system browser via _on_decide_policy / _on_create.
+INTERNAL_SUFFIXES = (
+    "whatsapp.com",
+    "whatsapp.net",
+    "fbcdn.net",
+)
+UNREAD_RE = re.compile(r"^\s*\((\d+)\)\s*")
+
+
+def xdg_dir(env: str, fallback: Path) -> Path:
+    value = os.environ.get(env)
+    return Path(value).expanduser() if value else fallback
+
+
+def _profile_dir(env: str, fallback_root: Path) -> Path:
+    """XDG profile dir named `whatsapp`, migrating the legacy
+    `whatsapp-native` profile (if any) so an existing login survives."""
+    base = xdg_dir(env, fallback_root)
+    new, legacy = base / "whatsapp", base / "whatsapp-native"
+    if legacy.exists() and not new.exists():
+        shutil.move(str(legacy), str(new))
+    return new
+
+
+def data_dir() -> Path:
+    return _profile_dir("XDG_DATA_HOME", Path.home() / ".local" / "share")
+
+
+def cache_dir() -> Path:
+    return _profile_dir("XDG_CACHE_HOME", Path.home() / ".cache")
+
+
+def config_dir() -> Path:
+    return _profile_dir("XDG_CONFIG_HOME", Path.home() / ".config")
+
+
+def data_profiles_dir() -> Path:
+    return data_dir() / "profiles"
+
+
+def cache_profiles_dir() -> Path:
+    return cache_dir() / "profiles"
+
+
+def migrate_legacy_profile() -> None:
+    """Move the pre-multi-account layout (profile files directly in the
+    whatsapp/ data & cache dirs) into profiles/default/, so the existing
+    login becomes the first account instead of being wiped."""
+    for base, markers in (
+        (data_dir(), ("storage", "mediakeys")),
+        (cache_dir(), ("WebKitCache", "HSTS")),
+    ):
+        target = base / "profiles" / "default"
+        if target.exists() or not any((base / m).exists() for m in markers):
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        for child in list(base.iterdir()):
+            if child.name != "profiles":
+                shutil.move(str(child), str(target / child.name))
+    old_state, new_state = config_dir() / "window.json", config_dir() / "windows" / "default.json"
+    if old_state.exists() and not new_state.exists():
+        new_state.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old_state), str(new_state))
+
+
+def slugify(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return slug or "account"
+
+
+class AccountStore:
+    """Accounts list persisted in ~/.config/whatsapp/accounts.json.
+    Each account is {"id": <profile dir name>, "name": <display name>}."""
+
+    def __init__(self) -> None:
+        migrate_legacy_profile()
+        self._path = config_dir() / "accounts.json"
+        self.settings: dict = {
+            "tray": True,          # show a StatusNotifier tray icon when a watcher exists
+            "close_to_tray": True,  # closing a window hides it to the tray instead of quitting
+            "title_badge": True,   # show unread count badge in window title bar
+            "perm_camera": True,        # allow camera (getUserMedia video) for whatsapp.com
+            "perm_microphone": True,    # allow microphone (getUserMedia audio) for whatsapp.com
+            "perm_notifications": True, # allow desktop notifications for whatsapp.com
+            "perm_location": True,      # allow geolocation for whatsapp.com
+        }
+        self.accounts: list[dict] = self._load()
+        if not self.accounts:
+            self.accounts = [{"id": "default", "name": APP_NAME}]
+            self.save()
+
+    def _load(self) -> list[dict]:
+        try:
+            data = json.loads(self._path.read_text())
+            saved = data.get("settings") or {}
+            self.settings.update(
+                {k: bool(saved[k]) for k in self.settings if k in saved}
+            )
+            accounts = []
+            for a in data.get("accounts", []):
+                if not a.get("id"):
+                    continue
+                raw_name = str(a.get("name") or a["id"])
+                # The default account was called "WhatsApp Linux" briefly.
+                name = APP_NAME if raw_name in ("WhatsApp", "WhatsApp Linux") else raw_name
+                accounts.append({"id": str(a["id"]), "name": name})
+            return accounts
+        except Exception:
+            return []
+
+    def save(self) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(
+                json.dumps(
+                    {"accounts": self.accounts, "settings": self.settings},
+                    indent=2,
+                )
+            )
+        except Exception:
+            pass
+
+    def get(self, account_id: str) -> dict | None:
+        return next((a for a in self.accounts if a["id"] == account_id), None)
+
+    def find(self, key: str) -> dict | None:
+        return self.get(key) or next(
+            (a for a in self.accounts if a["name"].lower() == key.lower()), None
+        )
+
+    def add(self, name: str) -> dict:
+        base = slugify(name)
+        candidate, n = base, 2
+        while self.get(candidate):
+            candidate, n = f"{base}-{n}", n + 1
+        account = {"id": candidate, "name": name.strip() or candidate}
+        self.accounts.append(account)
+        self.save()
+        return account
+
+    def remove(self, account_id: str) -> None:
+        self.accounts = [a for a in self.accounts if a["id"] != account_id]
+        self.save()
+
+    def rename(self, account_id: str, name: str) -> bool:
+        """Rename an account's display name. The profile id (and thus
+        its stored login and window state) is deliberately untouched.
+        Rejects empty names and names already used by another account."""
+        name = name.strip()
+        account = self.get(account_id)
+        if account is None or not name:
+            return False
+        if any(
+            a["id"] != account_id and a["name"].lower() == name.lower()
+            for a in self.accounts
+        ):
+            return False
+        account["name"] = name
+        self.save()
+        return True
+
+
+def is_internal_url(url: str) -> bool:
+    host = urlparse(url).hostname or ""
+    return any(host == s or host.endswith("." + s) for s in INTERNAL_SUFFIXES)
+
+
+class AccountView(Gtk.Box):
+    """One account's WebView pane. Lives either as a page in the main
+    window's stack or inside a detached standalone window; all
+    account-level behaviour (profile, permissions, downloads, unread
+    tracking) is identical in both containers."""
+
+    __gsignals__ = {
+        "unread-changed": (GObject.SignalFlags.RUN_LAST, None, ()),
+    }
+
+    def __init__(
+        self,
+        app: "WhatsAppApp",
+        account: dict,
+        clear_data: bool = False,
+    ) -> None:
+        self._app = app
+        self._account = account
+        self._account_id: str = account["id"]
+        self._account_name: str = account.get("name") or account["id"]
+        self.unread_count: int = 0
+        self._notif_seq: int = 0
+        self.owner = None  # window (main or standalone) hosting this view
+        self._owner_signal_id = None  # unread-changed handler owned by `owner`
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+
+        # --- Persistent WebKit profile for THIS account (keeps its QR login) ---
+        dd = data_profiles_dir() / self._account_id
+        cd = cache_profiles_dir() / self._account_id
+        dd.mkdir(parents=True, exist_ok=True)
+        cd.mkdir(parents=True, exist_ok=True)
+        # Session configuration intentionally matches GNOME Web
+        # (Epiphany) defaults as closely as possible: a stock
+        # NetworkSession over per-account data/cache dirs, default UA,
+        # ITP left at its default, no startup cache deletions. Every
+        # deviation from those defaults that we tried (custom UA in
+        # several formats, ITP disabled, forced hardware acceleration,
+        # HSTS wipe, storage.persist() injection) correlated with
+        # WhatsApp dropping the session between restarts, while
+        # Epiphany with defaults persists fine on the same machine.
+        self._session = WebKit.NetworkSession.new(str(dd), str(cd))
+        self._webview = WebKit.WebView(network_session=self._session)
+        settings = self._webview.get_settings()
+        settings.set_enable_media_stream(True)          # camera / mic for calls
+        # Software compositing: with hardware acceleration the GL/DMA-BUF
+        # presentation path can hang video frames indefinitely in
+        # WebKitGTK (camera light on, WhatsApp stuck on its loading
+        # spinner during photo capture). A chat UI costs little there.
+        try:
+            settings.set_hardware_acceleration_policy(
+                WebKit.HardwareAccelerationPolicy.NEVER
+            )
+        except Exception:
+            pass
+        settings.set_enable_javascript(True)
+        # Keep pages in the back/forward cache so navigation and
+        # returning to a page restore instantly instead of reloading.
+        try:
+            settings.set_property("enable-page-cache", True)
+        except Exception:
+            pass
+        settings.set_javascript_can_access_clipboard(True)  # copy/paste buttons
+        # Like Epiphany web apps: leave can-open-windows-automatically
+        # at its default (off) so page popups never trigger our create
+        # handler mid-load.
+        debug = (
+            os.environ.get("WHATSAPP_DEBUG") == "1"
+            or os.environ.get("WHATSAPP_NATIVE_DEBUG") == "1"  # legacy alias
+        )
+        settings.set_property("enable-developer-extras", debug)
+
+        self._webview.connect("permission-request", self._on_permission_request)
+        self._webview.connect("decide-policy", self._on_decide_policy)
+        self._webview.connect("create", self._on_create)
+        # WebKitGTK 6 emits download-started on the NetworkSession, not the view.
+        self._session.connect("download-started", self._on_download_started)
+        self._webview.connect("load-changed", self._on_load_changed)
+        self._webview.connect("load-failed", self._on_load_failed)
+        try:
+            self._webview.connect("notification", self._on_notification)
+        except Exception:
+            pass  # older/newer bindings without the signal: no desktop notifications
+        self._webview.connect("notify::title", self._on_title_changed)
+        self._webview.connect(
+            "notify::estimated-progress", self._on_progress_changed
+        )
+
+        # --- Body: webview + progress + toasts ---
+        self._progress = Gtk.ProgressBar()
+        self._progress.set_show_text(False)
+        self._progress.set_visible(False)
+
+        # The progress bar overlays the top of the web view instead of
+        # sitting in the layout above it, so it never pushes content
+        # down or leaves a grey gap under the header bar.
+        self._progress.set_valign(Gtk.Align.START)
+        self._progress.set_halign(Gtk.Align.FILL)
+        overlay = Gtk.Overlay()
+        overlay.set_child(self._webview)
+        overlay.add_overlay(self._progress)
+
+        self._toast_overlay = Adw.ToastOverlay()
+        self._toast_overlay.set_child(overlay)
+        # The Box wrapper must expand its child: a non-expanding Box
+        # child only gets its natural height (the WebView's is tiny),
+        # leaving window background showing below a thin strip of page.
+        self._toast_overlay.set_hexpand(True)
+        self._toast_overlay.set_vexpand(True)
+        self._toast_overlay.set_halign(Gtk.Align.FILL)
+        self._toast_overlay.set_valign(Gtk.Align.FILL)
+        self._webview.set_hexpand(True)
+        self._webview.set_vexpand(True)
+        self._webview.set_halign(Gtk.Align.FILL)
+        self._webview.set_valign(Gtk.Align.FILL)
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        # Transparent WebView background: any not-yet-painted area
+        # shows the window background and blends seamlessly under the
+        # header bar instead of appearing as a light strip.
+        self._apply_webview_background()
+        self.append(self._toast_overlay)
+
+        # Hidden until the first load settles (see _on_load_changed):
+        # loading an unrealized/detached WebView can restart its load
+        # on attach, and WhatsApp's service-worker takeover reloads
+        # once more right after the first load -- both stay behind the
+        # scenes so users see a single appearance of the chats. The
+        # progress bar (overlay sibling) still shows meanwhile.
+        self._webview.set_opacity(0.0)
+        self._initial_load_started = False
+        self._reveal_source = None
+        if clear_data:
+            GLib.timeout_add(
+                600,
+                lambda: self._toast(
+                    "Login data cleared on launch (--clear-data)"
+                )
+                or False,
+            )
+
+    def start_initial_load(self) -> None:
+        """Start the first WhatsApp load exactly once, after parenting
+        AND realization: loading an unrealized WebView can restart its
+        load on attach (visible double load). Reparenting (detach/move)
+        calls this again and is a no-op, so the loaded page is never
+        restarted by window moves."""
+        if self._initial_load_started:
+            return
+
+        def do_load(*_a) -> None:
+            if not self._initial_load_started:
+                self._initial_load_started = True
+                self._webview.load_uri(WHATSAPP_URL)
+
+        if self._webview.get_realized():
+            do_load()
+        else:
+            self._webview.connect("realize", do_load)
+
+    def _reveal_webview(self) -> bool:
+        self._reveal_source = None
+        if self._webview.get_opacity() == 0.0:
+            self._webview.set_opacity(1.0)
+        return GLib.SOURCE_REMOVE
+
+    def _apply_webview_background(self) -> None:
+        try:
+            rgba = Gdk.RGBA()  # all-zero = fully transparent
+            self._webview.set_background_color(rgba)
+        except Exception:
+            pass
+
+    def _display_name(self) -> str:
+        if self._account_name == APP_NAME:
+            return APP_NAME
+        return f"{APP_NAME} · {self._account_name}"
+
+    def _detach_owner_signal(self) -> None:
+        """Disconnect the current owner's unread-changed handler before
+        this view is reparented into another window, so the old (possibly
+        dying) window is never called back."""
+        if self._owner_signal_id is not None:
+            try:
+                self.disconnect(self._owner_signal_id)
+            except Exception:
+                pass
+            self._owner_signal_id = None
+
+    def _sync_name_from_store(self) -> None:
+        """Pick up a rename made while this view exists."""
+        current = self._app.store.get(self._account_id)
+        if current is not None:
+            self._account_name = current["name"]
+
+    # ---------- user actions (delegated to by the hosting window) ----------
+    def act_back(self) -> None:
+        if self._webview.can_go_back():
+            self._webview.go_back()
+
+    def act_forward(self) -> None:
+        if self._webview.can_go_forward():
+            self._webview.go_forward()
+
+    def act_reload(self) -> None:
+        self._webview.reload()
+
+    def act_hard_reload(self) -> None:
+        self._webview.reload_bypass_cache()
+
+    def act_home(self) -> None:
+        self._webview.load_uri(WHATSAPP_URL)
+
+    def act_zoom_in(self) -> None:
+        self._webview.set_zoom_level(self._webview.get_zoom_level() + 0.1)
+
+    def act_zoom_out(self) -> None:
+        self._webview.set_zoom_level(max(0.25, self._webview.get_zoom_level() - 0.1))
+
+    def act_zoom_reset(self) -> None:
+        self._webview.set_zoom_level(1.0)
+
+    def act_toggle_fullscreen(self) -> None:
+        window = self.get_root()
+        if isinstance(window, Gtk.Window):
+            if window.is_fullscreen():
+                window.unfullscreen()
+            else:
+                window.fullscreen()
+
+    def act_open_external(self) -> None:
+        self._open_external(WHATSAPP_URL)
+
+    def act_clear_data(self) -> None:
+        self._confirm_clear_data()
+
+    # ---------- toasts / external links ----------
+    def _toast(self, message: str) -> None:
+        self._toast_overlay.add_toast(Adw.Toast.new(message))
+
+    def _open_external(self, url: str) -> None:
+        root = self.get_root()
+        parent = root if isinstance(root, Gtk.Window) else None
+        try:
+            Gtk.show_uri(parent, url, 0)
+        except Exception:
+            GLib.spawn_async(["xdg-open", url])
+
+    # ---------- WebKit handlers ----------
+    def _on_permission_request(self, _view, request) -> bool:
+        """Allow camera/mic/notifications/location/clipboard (needed by
+        WhatsApp calls & copy buttons) -- but ONLY when the page asking
+        is WhatsApp itself, and only for categories the user enabled
+        in the Privacy permissions menu. Everything else is
+        always denied."""
+        page_host = urlparse(self._webview.get_uri() or "").hostname or ""
+        from_whatsapp = page_host == "whatsapp.com" or page_host.endswith(".whatsapp.com")
+        allowed = False
+        if from_whatsapp:
+            settings = self._app.store.settings
+            if isinstance(request, WebKit.NotificationPermissionRequest):
+                allowed = settings.get("perm_notifications", True)
+            elif isinstance(request, WebKit.UserMediaPermissionRequest):
+                try:
+                    is_audio = bool(request.get_property("is-for-audio-device"))
+                except Exception:
+                    is_audio = False
+                try:
+                    is_video = bool(request.get_property("is-for-video-device"))
+                except Exception:
+                    is_video = False
+                allowed = True
+                if is_audio and not settings.get("perm_microphone", True):
+                    allowed = False
+                if is_video and not settings.get("perm_camera", True):
+                    allowed = False
+                if not is_audio and not is_video:
+                    # Unspecified device kind (e.g. combined call): require both.
+                    allowed = settings.get("perm_camera", True) and settings.get(
+                        "perm_microphone", True
+                    )
+            elif isinstance(request, WebKit.ClipboardPermissionRequest):
+                allowed = True
+            else:
+                geo_cls = getattr(WebKit, "GeolocationPermissionRequest", None)
+                if geo_cls is not None and isinstance(request, geo_cls):
+                    allowed = settings.get("perm_location", True)
+        if allowed:
+            request.allow()
+        else:
+            request.deny()
+        return True
+
+    def _on_notification(self, _view, notification) -> bool:
+        """Forward a WhatsApp Web notification to the desktop
+        notification server. Clicking it opens this account's page
+        (via the app.open-account action)."""
+        try:
+            title = notification.get_title() or self._display_name()
+            body = notification.get_body() or ""
+        except Exception:
+            return True
+        try:
+            desktop_notif = Gio.Notification.new(title)
+            if body:
+                desktop_notif.set_body(body)
+            set_action = getattr(
+                desktop_notif,
+                "set_default_action_and_target_value",
+                None,
+            ) or desktop_notif.set_default_action_and_target
+            set_action("app.open-account", GLib.Variant("s", self._account_id))
+            self._notif_seq += 1
+            self._app.send_notification(
+                f"{APP_ID}-msg-{self._account_id}-{self._notif_seq}",
+                desktop_notif,
+            )
+        except Exception:
+            pass
+        return True
+
+    def _on_decide_policy(self, _view, decision, decision_type) -> bool:
+        if decision_type != WebKit.PolicyDecisionType.NAVIGATION_ACTION:
+            return False
+        try:
+            action = decision.get_navigation_action()
+            request = action.get_request()
+            uri = request.get_uri() or ""
+            is_main_frame = action.is_main_frame()
+        except Exception:
+            return False
+        if urlparse(uri).scheme in ("mailto", "tel"):
+            self._open_external(uri)
+            decision.ignore()
+            return True
+        if is_main_frame and not is_internal_url(uri):
+            self._open_external(uri)
+            decision.ignore()
+            return True
+        return False
+
+    def _on_create(self, _view, action):
+        """Pop-ups / window.open: external links go to the system
+        browser. Internal WhatsApp popups are dropped rather than
+        loaded into this view, which used to reload the chat page
+        right after it had loaded."""
+        try:
+            uri = action.get_request().get_uri() or ""
+        except Exception:
+            return None
+        if uri and not is_internal_url(uri):
+            self._open_external(uri)
+        return None
+
+    def _on_download_started(self, _session, download) -> None:
+        downloads = xdg_dir("XDG_DOWNLOAD_DIR", Path.home() / "Downloads")
+        downloads.mkdir(parents=True, exist_ok=True)
+        name = None
+        try:
+            response = download.get_response()
+            if response is not None:
+                name = response.get_suggested_filename()
+        except Exception:
+            pass
+        if not name:
+            try:
+                name = Path(urlparse(download.get_request().get_uri()).path).name
+            except Exception:
+                name = None
+        dest = downloads / (name or "download")
+        stem, suffix, n = dest.stem, dest.suffix, 1
+        while dest.exists():
+            dest = downloads / f"{stem} ({n}){suffix}"
+            n += 1
+        download.set_destination(dest.as_uri())
+        try:
+            download.connect(
+                "finished",
+                lambda *_a: self._toast(f"Downloaded {dest.name} to Downloads"),
+            )
+        except Exception:
+            pass
+
+    def _on_progress_changed(self, _view, _pspec=None) -> None:
+        fraction = self._webview.get_estimated_progress()
+        if fraction < 1.0:
+            self._progress.set_visible(True)
+            self._progress.set_fraction(fraction)
+        else:
+            self._progress.set_visible(False)
+
+    def _on_load_changed(self, _view, event) -> None:
+        if event == WebKit.LoadEvent.STARTED:
+            # A new load began: cancel any pending reveal so back-to-back
+            # loads coalesce behind the scenes and reveal only once.
+            if self._reveal_source is not None:
+                GLib.source_remove(self._reveal_source)
+                self._reveal_source = None
+            if self._webview.get_opacity() == 0.0:
+                # Backstop: reveal even if FINISHED never arrives.
+                self._reveal_source = GLib.timeout_add(8000, self._reveal_webview)
+            self._progress.set_fraction(0)
+            self._progress.set_visible(True)
+        elif event == WebKit.LoadEvent.FINISHED:
+            self._progress.set_visible(False)
+            self._progress.set_fraction(0)
+            if self._webview.get_opacity() == 0.0:
+                if self._reveal_source is not None:
+                    GLib.source_remove(self._reveal_source)
+                self._reveal_source = GLib.timeout_add(2500, self._reveal_webview)
+
+    def _on_load_failed(self, _view, event, fail_uri, error) -> bool:
+        print(f"load failed: {fail_uri}: {error.message}", file=sys.stderr)
+        # Cancelled loads (redirects, reloads, clicking away) and failed
+        # sub-resources are routine -- only toast when the main WhatsApp
+        # page itself failed to load.
+        if "cancel" in error.message.lower():
+            return False
+        if event not in (WebKit.LoadEvent.STARTED, WebKit.LoadEvent.COMMITTED):
+            return False
+        host = urlparse(fail_uri).hostname or ""
+        if host == "whatsapp.com" or host.endswith(".whatsapp.com"):
+            self._toast(f"Failed to load: {error.message}")
+        return False
+
+    def _on_title_changed(self, _view=None, _pspec=None) -> None:
+        title = self._webview.get_title() or APP_NAME
+        m = UNREAD_RE.match(title)
+        self.unread_count = int(m.group(1)) if m else 0
+        self.emit("unread-changed")
+        self._app.refresh_tray()
+
+    def _confirm_clear_data(self, *_args) -> None:
+        root = self.get_root()
+        dialog = Adw.AlertDialog(
+            heading=f"Log out of {self._display_name()}?",
+            body=(
+                "This deletes the stored login for THIS account only and "
+                "restarts the app. You will need to scan the QR code again "
+                "for it. Other accounts and your chats are not affected."
+            ),
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("clear", "Log out")
+        dialog.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.connect(
+            "response",
+            lambda d, r: (self._wipe_and_restart() if r == "clear" else None),
+        )
+        dialog.present(root if isinstance(root, Gtk.Window) else None)
+
+    def _wipe_and_restart(self) -> None:
+        # Only this account's profile -- other accounts keep their logins.
+        owner = self.owner
+        if owner is not None and hasattr(owner, "_save_window_state"):
+            owner._save_window_state()
+        for p in (
+            data_profiles_dir() / self._account_id,
+            cache_profiles_dir() / self._account_id,
+        ):
+            shutil.rmtree(p, ignore_errors=True)
+        self._app._quitting = True  # skip sibling auto-switch; execv follows
+        self._app.discard_view(self)
+        # Relaunch a fresh process so WebKit drops the old profile.
+        exe = sys.argv[0] if "/" in sys.argv[0] else (shutil.which(sys.argv[0]) or sys.argv[0])
+        os.execv(exe, [exe])
+
+
+def _win_menu() -> Gio.Menu:
+    menu = Gio.Menu()
+    menu.append("Back", "win.back")
+    menu.append("Forward", "win.forward")
+    menu.append("Reload", "win.reload")
+    menu.append("Hard reload (bypass cache)", "win.hard-reload")
+    menu.append("Zoom in", "win.zoom-in")
+    menu.append("Zoom out", "win.zoom-out")
+    menu.append("Reset zoom", "win.zoom-reset")
+    menu.append("Full screen (F11)", "win.fullscreen")
+    menu.append("Open in system browser", "win.open-external")
+    menu.append("Borderless mode (hide header & border)", "win.borderless")
+    menu.append("Add account…", "win.add-account")
+    menu.append("Manage accounts…", "win.manage-accounts")
+    menu.append("Privacy permissions", "win.privacy-permissions")
+    menu.append("Log out / clear login data (this account)", "win.clear-data")
+    menu.append("About", "win.about")
+    # Real quit, bypassing close-to-tray (unlike the window close button).
+    quit_section = Gio.Menu()
+    quit_section.append("Quit WhatsApp", "win.quit")
+    menu.append_section(None, quit_section)
+    return menu
+
+
+def _install_win_actions(window, get_view) -> None:
+    """Register win.* actions on a hosting window, delegating to the
+    AccountView returned by get_view() (the active pane in the main
+    window, the only pane in a standalone window)."""
+    app = window.get_application()
+
+    def add(name, callback):
+        action = Gio.SimpleAction.new(name, None)
+        action.connect("activate", callback)
+        window.add_action(action)  # win.<name>
+
+    def view_call(method):
+        def handler(*_args):
+            view = get_view()
+            if view is not None:
+                getattr(view, method)()
+        return handler
+
+    add("back", view_call("act_back"))
+    add("forward", view_call("act_forward"))
+    add("reload", view_call("act_reload"))
+    add("hard-reload", view_call("act_hard_reload"))
+    add("home", view_call("act_home"))
+    add("zoom-in", view_call("act_zoom_in"))
+    add("zoom-out", view_call("act_zoom_out"))
+    add("zoom-reset", view_call("act_zoom_reset"))
+    add("fullscreen", view_call("act_toggle_fullscreen"))
+    add("open-external", view_call("act_open_external"))
+    add("clear-data", view_call("act_clear_data"))
+    add("add-account", lambda *_: app.prompt_add_account(window))
+    add("manage-accounts", lambda *_: app.show_manage_accounts(window))
+    add("privacy-permissions", lambda *_: app.show_privacy_permissions(window))
+    # True quit: tears down the tray and closes every window for real,
+    # even when close-to-tray is enabled.
+    add("quit", lambda *_: app.tray_quit())
+
+    borderless_action = Gio.SimpleAction.new_stateful(
+        "borderless", None, GLib.Variant.new_boolean(window._borderless)
+    )
+
+    def on_borderless(action, param):
+        value = (
+            param.get_boolean() if param is not None else not window._borderless
+        )
+        action.set_state(GLib.Variant.new_boolean(value))
+        window._apply_borderless(value)
+        window._save_window_state()
+
+    borderless_action.connect("activate", on_borderless)
+    window.add_action(borderless_action)
+    add("about", lambda *_: window._show_about())
+
+
+def _install_win_shortcuts(app) -> None:
+    for action, accel in [
+        ("win.back", "<Alt>Left"),
+        ("win.forward", "<Alt>Right"),
+        ("win.reload", "<Control>r"),
+        ("win.hard-reload", "<Control><Shift>r"),
+        ("win.home", "<Control>Home"),
+        ("win.zoom-in", "<Control>plus"),
+        ("win.zoom-in", "<Control>equal"),
+        ("win.zoom-out", "<Control>minus"),
+        ("win.zoom-reset", "<Control>0"),
+        ("win.fullscreen", "F11"),
+        ("win.borderless", "<Control><Shift>b"),
+        ("win.manage-accounts", "<Control>period"),
+        ("win.quit", "<Control>q"),
+    ]:
+        app.set_accels_for_action(action, [accel])
+
+
+class _WindowCommonMixin:
+    """Shared window behaviour for the main and standalone windows:
+    borderless mode and close-to-tray. Expects _header, _borderless,
+    _border_css(_added), _save_window_state() and _force_close."""
+
+    def _apply_borderless(self, on: bool) -> None:
+        self._borderless = on
+        self._header.set_visible(not on)
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        if on and not self._border_css_added:
+            if self._border_css is None:
+                self._border_css = Gtk.CssProvider()
+                self._border_css.load_from_string(
+                    "window.csd, window.csd:backdrop "
+                    "{ border: none; box-shadow: none; }"
+                )
+            Gtk.StyleContext.add_provider_for_display(
+                display, self._border_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+            self._border_css_added = True
+        elif not on and self._border_css_added:
+            Gtk.StyleContext.remove_provider_for_display(display, self._border_css)
+            self._border_css_added = False
+
+    def _on_motion(self, _ctrl, _x, y) -> None:
+        if not self._borderless:
+            return
+        if y < 24:
+            self._header.set_visible(True)
+        elif y > 56:
+            self._header.set_visible(False)
+
+    def _attach_motion(self, widget) -> None:
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self._on_motion)
+        widget.add_controller(motion)
+
+    def _handle_close_request(self) -> bool:
+        self._save_window_state()
+        app = self.get_application()
+        tray = getattr(app, "tray", None) if app is not None else None
+        if (
+            not self._force_close
+            and not getattr(app, "_quitting", False)
+            and tray is not None
+            and tray.registered
+            and app.store.settings.get("close_to_tray", True)
+        ):
+            # Close-to-tray: hide instead of quitting; the app stays
+            # alive (held by the tray) and its login keeps receiving
+            # notifications. Reopen from the tray icon or the dock.
+            self.set_visible(False)
+            app.refresh_tray()
+            return True
+        return False
+
+    def _show_about(self, *_args) -> None:
+        about = Adw.AboutWindow(
+            transient_for=self,
+            application_name=APP_NAME,
+            application_icon=APP_ID,
+            version=VERSION,
+            developer_name="Fedora WhatsApp contributors",
+            comments=(
+                "Native Fedora Workstation wrapper around WhatsApp Web, "
+                "built on GTK 4, libadwaita and WebKitGTK. Supports "
+                "multiple accounts, each with its own separate login."
+            ),
+            website="https://web.whatsapp.com",
+            license_type=Gtk.License.MIT,
+        )
+        about.present()
+
+
+class StandaloneWindow(_WindowCommonMixin, Adw.ApplicationWindow):
+    """A detached account in its own top-level window (the pre-multi-
+    window behaviour, now opt-in per account from Manage accounts;
+    closing this window merges the account back into the main window)."""
+
+    def __init__(self, app: "WhatsAppApp", view: AccountView) -> None:
+        self._app = app
+        self._view = view
+        self._account_id: str = view._account_id
+        self._force_close: bool = False
+        self._borderless: bool = False
+        self._border_css = None
+        self._border_css_added: bool = False
+        super().__init__(
+            application=app,
+            title=view._display_name(),
+            default_width=1240,
+            default_height=820,
+        )
+        self.set_icon_name(APP_ID)
+        self._load_window_state()
+
+        header = Adw.HeaderBar()
+        self._header = header
+        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title_icon = Gtk.Image.new_from_icon_name(APP_ID)
+        title_icon.set_pixel_size(24)
+        self._title_label = Gtk.Label(label=view._display_name())
+        self._title_label.add_css_class("title")
+        self._badge = Gtk.Label(label="")
+        self._badge.add_css_class("wa-badge")
+        self._badge.set_visible(False)
+        title_box.append(title_icon)
+        title_box.append(self._title_label)
+        title_box.append(self._badge)
+        header.set_title_widget(title_box)
+
+        menu_btn = Gtk.MenuButton(
+            icon_name="open-menu-symbolic",
+            menu_model=_win_menu(),
+        )
+        menu_btn.add_css_class("flat")
+        menu_btn.set_tooltip_text("Menu")
+        header.pack_start(menu_btn)
+
+        toolbar_view = Adw.ToolbarView()
+        toolbar_view.add_top_bar(header)
+        toolbar_view.set_content(view)
+        self.set_content(toolbar_view)
+        self._toolbar_view = toolbar_view
+        view.start_initial_load()
+
+        view.owner = self
+        view._owner_signal_id = view.connect(
+            "unread-changed", lambda *_a: self._sync_header()
+        )
+        self._sync_header()
+        _install_win_actions(self, lambda: self._view)
+        _install_win_shortcuts(app)
+        self._attach_motion(toolbar_view)
+        if self._borderless:
+            self._apply_borderless(True)
+        self.connect("destroy", lambda *_a: app._on_standalone_destroyed(self))
+
+    def _sync_header(self) -> None:
+        show_badge = self._app.store.settings.get("title_badge", True)
+        count = self._view.unread_count if show_badge else 0
+        if count:
+            self._badge.set_text(f"({count})")
+            self._badge.set_visible(True)
+            self.set_title(f"{self._view._display_name()} ({count} unread)")
+        else:
+            self._badge.set_visible(False)
+            self.set_title(self._view._display_name())
+        self._title_label.set_text(self._view._display_name())
+
+    # ---------- window state (per account, as before) ----------
+    def _state_file(self) -> Path:
+        return config_dir() / "windows" / f"{self._account_id}.json"
+
+    def _load_window_state(self) -> None:
+        try:
+            data = json.loads(self._state_file().read_text())
+            self.set_default_size(int(data["width"]), int(data["height"]))
+            self._borderless = bool(data.get("borderless", False))
+            if data.get("maximized"):
+                GLib.idle_add(lambda: (self.maximize(), False)[1])
+        except Exception:
+            pass
+
+    def _save_window_state(self) -> None:
+        try:
+            self._state_file().parent.mkdir(parents=True, exist_ok=True)
+            self._state_file().write_text(
+                json.dumps(
+                    {
+                        "width": self.get_width(),
+                        "height": self.get_height(),
+                        "maximized": self.is_maximized(),
+                        "borderless": self._borderless,
+                    }
+                )
+            )
+        except Exception:
+            pass
+
+    def force_close(self) -> None:
+        self._force_close = True
+        self.close()
+
+    def release_view(self) -> AccountView:
+        """Unparent the view (same WebView, no reload) so it can be
+        reparented into the main window. Disconnects this window's
+        signal handler first; the caller closes this window after."""
+        view = self._view
+        view._detach_owner_signal()
+        self._toolbar_view.set_content(None)
+        view.owner = None
+        return view
+
+    def do_close_request(self) -> bool:  # noqa: N802 (GTK vfunc name)
+        # Closing a detached window merges its account back into the
+        # main window (which is then presented) instead of hiding it
+        # to the tray or destroying it -- no separate "move" command
+        # needed. Real closes (app quit / force close) skip the merge.
+        if self._force_close or getattr(self._app, "_quitting", False):
+            return False  # let GTK proceed with closing the window
+
+        def merge_back() -> bool:
+            account = self._app.store.get(self._account_id)
+            if account is not None:
+                self._app.move_to_main(account)
+            return False
+
+        GLib.idle_add(merge_back)
+        return True  # stop this close; the idle callback moves + closes us
+
+
+class MainWindow(_WindowCommonMixin, Adw.ApplicationWindow):
+    """The single main window: a shared header with an account
+    switcher plus a stack of AccountViews, one page per opened account."""
+
+    def __init__(self, app: "WhatsAppApp") -> None:
+        self._app = app
+        self._force_close: bool = False
+        self._borderless: bool = False
+        self._border_css = None
+        self._border_css_added: bool = False
+        self._last_account_id: str | None = None
+        self._restore_open: list = []
+        self._restore_detached: list = []
+        super().__init__(
+            application=app,
+            title=APP_NAME,
+            default_width=1240,
+            default_height=820,
+        )
+        self.set_icon_name(APP_ID)
+        self._load_window_state()
+
+        self._stack = Gtk.Stack()
+        self._stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self._stack.set_transition_duration(200)
+        self._stack.set_vexpand(True)
+
+        header = Adw.HeaderBar()
+        self._header = header
+        header.set_title_widget(Gtk.Label(label=""))  # title/switcher sits on the left
+
+        # Left-aligned static title (shown when there is only 1 account so
+        # the header stays consistent on the left edge without a switcher).
+        single_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        single_box.set_margin_start(6)
+        single_icon = Gtk.Image.new_from_icon_name(APP_ID)
+        single_icon.set_pixel_size(22)
+        single_label = Gtk.Label(label=APP_NAME)
+        single_label.add_css_class("title-4")
+        self._title_badge = Gtk.Label(label="")
+        self._title_badge.add_css_class("wa-badge")
+        self._title_badge.set_visible(False)
+        single_box.append(single_icon)
+        single_box.append(single_label)
+        single_box.append(self._title_badge)
+        self._single_title_box = single_box
+        header.pack_start(single_box)
+
+        # --- account switcher button + popover ---
+        self._switch_label = Gtk.Label(label="")
+        self._switch_label.add_css_class("title-4")
+        self._switch_badge = Gtk.Label(label="")
+        self._switch_badge.add_css_class("wa-badge")
+        self._switch_badge.set_visible(False)
+        switch_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        switch_icon = Gtk.Image.new_from_icon_name(APP_ID)
+        switch_icon.set_pixel_size(22)
+        switch_box.append(switch_icon)
+        switch_box.append(self._switch_label)
+        switch_box.append(self._switch_badge)
+        switch_box.append(Gtk.Image(icon_name="pan-down-symbolic"))
+        self._switch_popover = Gtk.Popover()
+        switch_btn = Gtk.MenuButton(tooltip_text="Switch account")
+        switch_btn.add_css_class("flat")
+        switch_btn.set_child(switch_box)
+        switch_btn.set_popover(self._switch_popover)
+        self._switch_popover.connect("show", lambda *_a: self._rebuild_switcher())
+        self._switch_btn = switch_btn
+        header.pack_start(switch_btn)
+
+        # No "open in new window" on the main window: detaching lives
+        # in Manage accounts, keeping the main window a pure switcher.
+        menu_btn = Gtk.MenuButton(
+            icon_name="open-menu-symbolic", menu_model=_win_menu()
+        )
+        menu_btn.add_css_class("flat")
+        menu_btn.set_tooltip_text("Menu")
+        header.pack_end(menu_btn)
+
+        toolbar_view = Adw.ToolbarView()
+        toolbar_view.add_top_bar(header)
+        toolbar_view.set_content(self._stack)
+        self.set_content(toolbar_view)
+
+        _install_win_actions(self, lambda: self.active_view())
+        _install_win_shortcuts(app)
+        self._attach_motion(toolbar_view)
+        if self._borderless:
+            self._apply_borderless(True)
+        self.connect("destroy", lambda *_a: app._on_main_destroyed(self))
+
+    # ---------- account pages ----------
+    def active_view(self) -> AccountView | None:
+        child = self._stack.get_visible_child()
+        return child if isinstance(child, AccountView) else None
+
+    def _watch_view(self, view: AccountView) -> None:
+        view.owner = self
+        view._owner_signal_id = view.connect(
+            "unread-changed",
+            lambda *_a: (
+                self._sync_switcher(),
+                self._rebuild_switcher() if self._switch_popover.get_visible() else None,
+            ),
+        )
+
+    def add_account(self, account: dict) -> AccountView:
+        view = AccountView(
+            self._app, account, clear_data=self._app._clear_data
+        )
+        self._watch_view(view)
+        self._stack.add_named(view, account["id"])
+        view.start_initial_load()
+        self._app._views[account["id"]] = view
+        return view
+
+    def adopt_view(self, view: AccountView) -> AccountView:
+        """Take an existing view back as a stack page (reparented from
+        its detached window: same WebView, no reload, no second web
+        process ever touches this account's storage)."""
+        self._watch_view(view)
+        self._stack.add_named(view, view._account_id)
+        view.start_initial_load()
+        return view
+
+    def detach_view(self, view: AccountView) -> AccountView:
+        """Unparent a view for reparenting into a standalone window,
+        auto-switching the main window if it was the active page."""
+        was_active = self.active_view() is view
+        if self._stack.get_child_by_name(view._account_id) is view:
+            self._stack.remove(view)
+        view._detach_owner_signal()
+        view.owner = None
+        if was_active:
+            self.activate_sibling_after(view._account_id)
+        return view
+
+    def remove_account_view(self, view: AccountView) -> None:
+        if self._stack.get_child_by_name(view._account_id) is view:
+            self._stack.remove(view)
+        view._detach_owner_signal()
+        view.owner = None
+
+    def show_account(self, account_id: str) -> None:
+        self._stack.set_visible_child_name(account_id)
+        self._last_account_id = account_id
+        self._sync_switcher()
+        self._save_window_state()
+
+    def activate_sibling_after(self, removed_id: str) -> None:
+        """After the active page leaves the stack (detached or removed),
+        auto-switch to the next other account, wrapping around: first
+        one that already has a page here, otherwise create its page
+        lazily. If every other account is detached too, hide this
+        (now empty) main window instead of leaving a blank one behind;
+        it reappears automatically when a detached window merges back."""
+        if getattr(self._app, "_quitting", False):
+            # App is exiting (quit/wipe): don't spawn a replacement page.
+            self._sync_switcher()
+            return
+        ids = [a["id"] for a in self._app.store.accounts]
+        if not ids:
+            self._sync_switcher()
+            return
+        start = ids.index(removed_id) if removed_id in ids else -1
+        order = [
+            ids[(start + step) % len(ids)]
+            for step in range(1, len(ids) + 1)
+        ]
+        order = [c for c in order if c != removed_id]
+        for cand in order:
+            if self._stack.get_child_by_name(cand) is not None:
+                self.show_account(cand)
+                return
+        for cand in order:
+            account = self._app.store.get(cand)
+            if account is not None and cand not in self._app._detached:
+                self._app.open_account(account)
+                return
+        self._sync_switcher()
+        self.set_visible(False)
+
+    def _sync_switcher(self) -> None:
+        single = len(self._app.store.accounts) <= 1
+        show_badge = self._app.store.settings.get("title_badge", True)
+        self._switch_btn.set_visible(not single)
+        self._single_title_box.set_visible(single)
+        if single:
+            self._switch_popover.popdown()
+
+        view = self.active_view()
+        if view is None:
+            self._switch_label.set_text(APP_NAME)
+            self._switch_badge.set_visible(False)
+            self._title_badge.set_visible(False)
+            self.set_title(APP_NAME)
+            return
+        view._sync_name_from_store()
+        count = view.unread_count if show_badge else 0
+        if single:
+            if count:
+                self._title_badge.set_text(f"({count})")
+                self._title_badge.set_visible(True)
+                self.set_title(f"{APP_NAME} ({count} unread)")
+            else:
+                self._title_badge.set_visible(False)
+                self.set_title(APP_NAME)
+            return
+        self._switch_label.set_text(view._account_name)
+        if count:
+            self._switch_badge.set_text(f"({count})")
+            self._switch_badge.set_visible(True)
+            self.set_title(
+                f"{view._display_name()} ({view.unread_count} unread)"
+            )
+        else:
+            self._switch_badge.set_visible(False)
+            self.set_title(view._display_name())
+
+    def _rebuild_switcher(self) -> None:
+        app = self._app
+        show_badge = app.store.settings.get("title_badge", True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_size_request(280, -1)
+        active_id = (
+            self.active_view()._account_id if self.active_view() else None
+        )
+        shown = 0
+        for account in app.store.accounts:
+            # Detached accounts live in their own window, so they are
+            # hidden here instead of listed twice (reachable via the
+            # tray menu / Manage accounts, and closing the detached
+            # window merges them back into this list automatically).
+            if account["id"] in app._detached:
+                continue
+            shown += 1
+            view = app._views.get(account["id"])
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            name_label = Gtk.Label(label=account["name"], xalign=0, hexpand=True)
+            row.append(name_label)
+            if show_badge and view is not None and view.unread_count:
+                badge = Gtk.Label(label=f"({view.unread_count})")
+                badge.add_css_class("wa-badge")
+                row.append(badge)
+            # Active-account checkmark goes on the right so the left
+            # edge of the list stays clean (name flush to the edge).
+            check = Gtk.Image(icon_name="object-select-symbolic")
+            check.set_pixel_size(16)
+            check.set_opacity(1.0 if account["id"] == active_id else 0.0)
+            row.append(check)
+            main_btn = Gtk.Button()
+            main_btn.add_css_class("flat")
+            main_btn.set_hexpand(True)
+            main_btn.set_child(row)
+
+            def on_pick(*_a, a=account):
+                self._switch_popover.popdown()
+                app.open_account(a)
+
+            main_btn.connect("clicked", on_pick)
+            box.append(main_btn)
+        if shown == 0:
+            empty = Gtk.Label(label="All accounts are open in separate windows")
+            empty.add_css_class("caption")
+            empty.set_margin_top(6)
+            empty.set_margin_bottom(6)
+            box.append(empty)
+        self._switch_popover.set_child(box)
+
+    # ---------- window state (main window, incl. last account) ----------
+    def _state_file(self) -> Path:
+        return config_dir() / "windows" / "main.json"
+
+    def _load_window_state(self) -> None:
+        try:
+            data = json.loads(self._state_file().read_text())
+            self.set_default_size(int(data["width"]), int(data["height"]))
+            self._borderless = bool(data.get("borderless", False))
+            self._last_account_id = data.get("last_account")
+            self._restore_open = data.get("open_accounts") or []
+            self._restore_detached = data.get("detached_accounts") or []
+            if data.get("maximized"):
+                GLib.idle_add(lambda: (self.maximize(), False)[1])
+        except Exception:
+            pass
+
+    def _save_window_state(self) -> None:
+        try:
+            self._state_file().parent.mkdir(parents=True, exist_ok=True)
+            self._state_file().write_text(
+                json.dumps(
+                    {
+                        "width": self.get_width(),
+                        "height": self.get_height(),
+                        "maximized": self.is_maximized(),
+                        "borderless": self._borderless,
+                        "last_account": self._last_account_id,
+                        "open_accounts": [
+                            aid
+                            for aid, view in self._app._views.items()
+                            if view.owner is self
+                        ],
+                        "detached_accounts": list(self._app._detached.keys()),
+                    }
+                )
+            )
+        except Exception:
+            pass
+
+    def force_close(self) -> None:
+        self._force_close = True
+        self.close()
+
+    def do_close_request(self) -> bool:  # noqa: N802 (GTK vfunc name)
+        if self._handle_close_request():
+            return True
+        return False  # let GTK proceed with closing the window
+
+
+class TrayIcon:
+    """StatusNotifierItem (SNI) tray icon over the session bus.
+
+    Works wherever a StatusNotifierWatcher exists: KDE/Xfce/etc. natively,
+    and on GNOME via the AppIndicator extension (preinstalled on this
+    Fedora system). Pure Gio/DBus -- no GTK3/AppIndicator dependency in
+    this GTK4 process. If no watcher is reachable, setup() just returns
+    False and the app runs normally without a tray icon.
+    """
+
+    _SNI_XML = """
+<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
+    <property name="Category" type="s" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="WindowId" type="i" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="OverlayIconName" type="s" access="read"/>
+    <property name="AttentionIconName" type="s" access="read"/>
+    <property name="IconPixmap" type="a(iiay)" access="read"/>
+    <property name="OverlayIconPixmap" type="a(iiay)" access="read"/>
+    <property name="AttentionIconPixmap" type="a(iiay)" access="read"/>
+    <property name="ItemIsMenu" type="b" access="read"/>
+    <property name="Menu" type="o" access="read"/>
+    <property name="IconThemePath" type="s" access="read"/>
+  </interface>
+</node>"""
+    _MENU_XML = """
+<node>
+  <interface name="com.canonical.dbusmenu">
+    <method name="GetLayout">
+      <arg type="i" direction="in" name="parentId"/>
+      <arg type="i" direction="in" name="recursionDepth"/>
+      <arg type="as" direction="in" name="propertyNames"/>
+      <arg type="u" direction="out" name="revision"/>
+      <arg type="(ia{sv}av)" direction="out" name="layout"/>
+    </method>
+    <method name="GetGroupProperties">
+      <arg type="au" direction="in" name="ids"/>
+      <arg type="as" direction="in" name="propertyNames"/>
+      <arg type="a(ia{sv})" direction="out" name="properties"/>
+    </method>
+    <method name="AboutToShow">
+      <arg type="i" direction="in" name="id"/>
+      <arg type="b" direction="out" name="willShow"/>
+    </method>
+    <method name="Event">
+      <arg type="i" direction="in" name="id"/>
+      <arg type="s" direction="in" name="eventId"/>
+      <arg type="v" direction="in" name="data"/>
+      <arg type="u" direction="in" name="timestamp"/>
+    </method>
+    <signal name="LayoutUpdated">
+      <arg type="u" direction="out" name="revision"/>
+      <arg type="u" direction="out" name="parent"/>
+    </signal>
+  </interface>
+</node>"""
+
+    def __init__(self, app: "WhatsAppApp") -> None:
+        self._app = app
+        self._conn = None
+        self._name: str | None = None
+        self._sni_obj_id: int | None = None
+        self._menu_obj_id: int | None = None
+        self._revision = 1
+        self._actions: dict[int, object] = {}
+        self._flat: list[tuple[int, dict]] = []
+        # Last menu layout actually sent to the host (signature + variant).
+        # The dbusmenu revision is only bumped when the visible menu really
+        # changes; re-sending an identical layout under a fresh revision
+        # makes GNOME's AppIndicator extension stack the old (greyed-out)
+        # items on top of the new ones -- the duplicated tray entries.
+        self._sent_signature: tuple | None = None
+        self._menu_signature: tuple | None = None
+        self._cached_layout = None
+        # Stable dbusmenu item IDs. Hosts (GNOME's AppIndicator
+        # extension) match items across layout revisions BY ID, so an
+        # ID must never be reused for a different item -- positional
+        # numbering shifts IDs whenever an account is added/removed or
+        # "Minimize to tray" appears/disappears, and the host then
+        # renders stale "ghost" entries (greyed-out items with a stray
+        # separator line) next to the real ones. Fixed IDs are used for
+        # permanent items; per-account IDs come from a monotonic
+        # counter and are never recycled during the session.
+        self._account_item_ids: dict[str, int] = {}
+        self._next_dyn_id = 10
+        self.registered = False
+        # Monochrome tray pixmap, recoloured live with the system
+        # light/dark scheme: white glyph on dark, black on light.
+        self._icon_rgba: bytes | None = self._load_scaled_icon_rgba()
+        self._dark = self._system_dark()
+        self._pixmap = self._render_pixmap()
+
+    # ---------- monochrome tray icon ----------
+    @staticmethod
+    def _system_dark() -> bool:
+        try:
+            return bool(Adw.StyleManager.get_default().get_dark())
+        except Exception:
+            return True  # panels are dark by default; white is the safe glyph
+
+    def _load_scaled_icon_rgba(self) -> bytes | None:
+        try:
+            from gi.repository import GdkPixbuf
+
+            script_dir = Path(__file__).resolve().parent
+            candidates = [
+                script_dir / "data" / "com.whatsapp.desktop.png",
+                Path.home() / ".local/share/icons/hicolor/256x256/apps/com.whatsapp.desktop.png",
+                Path("/usr/share/icons/hicolor/256x256/apps/com.whatsapp.desktop.png"),
+            ]
+            src = next((c for c in candidates if c.exists()), None)
+            if src is None:
+                return None
+            pix = GdkPixbuf.Pixbuf.new_from_file(str(src))
+            pix = pix.scale_simple(64, 64, GdkPixbuf.InterpType.BILINEAR)
+            if not pix.get_has_alpha():
+                pix = pix.add_alpha(True, 0, 0, 0)
+            w, h, stride = pix.get_width(), pix.get_height(), pix.get_rowstride()
+            raw = pix.get_pixels()
+            packed = bytearray()
+            for row in range(h):
+                packed += raw[row * stride : row * stride + w * 4]
+            return bytes(packed)
+        except Exception:
+            return None
+
+    def _render_pixmap(self):
+        if self._icon_rgba is None:
+            return None
+        try:
+            colour = 255 if self._dark else 0
+            src = self._icon_rgba
+            mono = bytearray(len(src))
+            for i in range(0, len(src), 4):
+                mono[i] = mono[i + 1] = mono[i + 2] = colour
+                mono[i + 3] = src[i + 3]
+            item = GLib.Variant("(iiay)", (64, 64, bytes(mono)))
+            builder = GLib.VariantBuilder.new(GLib.VariantType.new("a(iiay)"))
+            builder.add_value(item)
+            return builder.end()
+        except Exception:
+            return None
+
+    def _on_scheme_changed(self, _manager, _pspec=None) -> None:
+        try:
+            dark = bool(Adw.StyleManager.get_default().get_dark())
+        except Exception:
+            return
+        if dark != self._dark:
+            self._dark = dark
+            self._pixmap = self._render_pixmap()
+            self.refresh()
+
+    # ---------- lifecycle ----------
+    def setup(self) -> bool:
+        try:
+            self._conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            sni_info = Gio.DBusNodeInfo.new_for_xml(self._SNI_XML).interfaces[0]
+            menu_info = Gio.DBusNodeInfo.new_for_xml(self._MENU_XML).interfaces[0]
+            self._sni_obj_id = self._conn.register_object(
+                "/StatusNotifierItem", sni_info,
+                self._sni_method_call, self._sni_get_property, self._sni_set_property,
+            )
+            self._menu_obj_id = self._conn.register_object(
+                "/MenuBar", menu_info,
+                self._menu_method_call, self._sni_get_property, self._sni_set_property,
+            )
+            # Dotted form so Flatpak's --own-name=org.kde.StatusNotifierItem.*
+            # wildcard can match it inside the sandbox. Every element must
+            # start with a letter (D-Bus well-known name rule), hence the
+            # letter-prefixed elements instead of bare numbers.
+            self._name = f"org.kde.StatusNotifierItem.p{os.getpid()}.i1"
+            # PyGObject exposes no synchronous request_name; call the bus
+            # driver's RequestName directly (4 = DO_NOT_QUEUE).
+            owner = self._conn.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "RequestName",
+                GLib.Variant("(su)", (self._name, 4)), None,
+                Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+            ).unpack()[0]
+            if owner != 1:  # 1 = PrimaryOwner
+                raise RuntimeError("could not own StatusNotifierItem bus name")
+            self._conn.call_sync(
+                "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem",
+                GLib.Variant("(s)", (self._name,)), None,
+                Gio.DBusCallFlags.NO_AUTO_START, 3000, None,
+            )
+        except Exception as exc:
+            print(f"WhatsApp: tray unavailable ({exc}); continuing without it.",
+                  file=sys.stderr)
+            self.teardown()
+            return False
+        self.registered = True
+        try:
+            Adw.StyleManager.get_default().connect(
+                "notify::dark", self._on_scheme_changed
+            )
+        except Exception:
+            pass
+        return True
+
+    def teardown(self) -> None:
+        if self._conn is not None:
+            for obj_id in (self._sni_obj_id, self._menu_obj_id):
+                if obj_id:
+                    try:
+                        self._conn.unregister_object(obj_id)
+                    except Exception:
+                        pass
+            if self._name:
+                try:
+                    self._conn.call_sync(
+                        "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus", "ReleaseName",
+                        GLib.Variant("(s)", (self._name,)), None,
+                        Gio.DBusCallFlags.NO_AUTO_START, 1000, None,
+                    )
+                except Exception:
+                    pass
+        self._sni_obj_id = self._menu_obj_id = None
+        self._name = None
+        self.registered = False
+
+    # ---------- state helpers ----------
+    def _total_unread(self) -> int:
+        return sum(v.unread_count for v in self._app._views.values())
+
+    def _title(self) -> str:
+        n = self._total_unread()
+        return f"WhatsApp ({n} unread)" if n else APP_NAME
+
+    def _status(self) -> str:
+        return "NeedsAttention" if self._total_unread() else "Active"
+
+    def _parent_window(self):
+        # Dialogs (Manage/Add account) must present over a *visible*
+        # window: when everything is minimized to the tray the main
+        # window still exists but is hidden, and a dialog presented
+        # over it silently never appears. Show the parent first.
+        app = self._app
+        if app._main_window is not None:
+            win = app._main_window
+        elif app._detached:
+            win = next(iter(app._detached.values()))
+        else:
+            win = app.ensure_main_window()
+        win.present()
+        win.set_visible(True)
+        return win
+
+    def refresh(self) -> None:
+        if not self.registered or self._conn is None:
+            return
+        try:
+            self._conn.emit_signal(
+                None, "/StatusNotifierItem", "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                GLib.Variant(
+                    "(sa{sv}as)",
+                    (
+                        "org.kde.StatusNotifierItem",
+                        {
+                            "Title": GLib.Variant("s", self._title()),
+                            "Status": GLib.Variant("s", self._status()),
+                            "IconPixmap": self._pixmap
+                            or GLib.Variant("a(iiay)", []),
+                            "AttentionIconPixmap": self._pixmap
+                            or GLib.Variant("a(iiay)", []),
+                        },
+                        [],
+                    ),
+                ),
+            )
+        except Exception:
+            pass
+        # Only tell the host to refetch the menu when its contents
+        # actually changed (otherwise it stacks duplicate entries).
+        self._rebuild_menu_if_changed()
+
+    # ---------- SNI object ----------
+    def _sni_get_property(self, _conn, _sender, _path, _iface, prop):
+        empty_pix = GLib.Variant("a(iiay)", [])
+        values = {
+            "Category": GLib.Variant("s", "ApplicationStatus"),
+            "Id": GLib.Variant("s", "whatsapp"),
+            "Title": GLib.Variant("s", self._title()),
+            "Status": GLib.Variant("s", self._status()),
+            "WindowId": GLib.Variant("i", 0),
+            "IconName": GLib.Variant("s", APP_ID + "-symbolic"),
+            "OverlayIconName": GLib.Variant("s", ""),
+            "AttentionIconName": GLib.Variant("s", APP_ID + "-symbolic"),
+            "IconPixmap": self._pixmap or empty_pix,
+            "OverlayIconPixmap": empty_pix,
+            "AttentionIconPixmap": self._pixmap or empty_pix,
+            "ItemIsMenu": GLib.Variant("b", True),
+            "Menu": GLib.Variant("o", "/MenuBar"),
+            "IconThemePath": GLib.Variant("s", ""),
+        }
+        return values.get(prop, GLib.Variant("s", ""))
+
+    def _sni_set_property(self, *_args) -> None:
+        return None
+
+    def _sni_method_call(self, _conn, _sender, _path, _iface, method, _params, invocation):
+        if method in ("Activate", "SecondaryActivate"):
+            GLib.idle_add(lambda: (self._app.tray_activate(), False)[1])
+        elif method == "ContextMenu":
+            GLib.idle_add(
+                lambda: (self._app.show_manage_accounts(self._parent_window()), False)[1]
+            )
+        invocation.return_value(GLib.Variant("()", ()))
+
+    # ---------- DBusMenu object ----------
+    @staticmethod
+    def _props_dict(props: dict) -> dict:
+        # Raw dict of Variants: PyGObject's Variant constructor accepts
+        # this for an a{sv} element, but not a pre-built a{sv} Variant.
+        def to_variant(value):
+            if isinstance(value, bool):
+                return GLib.Variant("b", value)
+            if isinstance(value, int):
+                return GLib.Variant("i", value)
+            return GLib.Variant("s", str(value))
+
+        return {key: to_variant(value) for key, value in props.items()}
+
+    def _item_variant(self, item_id: int, props: dict, children: list) -> GLib.Variant:
+        return GLib.Variant(
+            "(ia{sv}av)", (item_id, self._props_dict(props), children)
+        )
+
+    @staticmethod
+    def _array_variant(type_str: str, items: list) -> GLib.Variant:
+        builder = GLib.VariantBuilder.new(GLib.VariantType.new(type_str))
+        for item in items:
+            builder.add_value(item)
+        return builder.end()
+
+    def _build_menu(self):
+        """Build the tray menu layout.
+
+            Open WhatsApp                  (default account, one click)
+            Accounts >                     (accordion selector, multi-account)
+               <account>  (checkmark = window open, unread count shown)
+               -----
+               Add account…
+               Manage accounts…            (opens the manager dialog)
+            -----
+            Minimize to tray               (only while a window is visible)
+            -----
+            Quit WhatsApp
+
+        With a single account there is no selector to collapse, so
+        Add/Manage sit at the top level instead. Items that don't
+        apply right now are omitted entirely instead of being sent
+        with visible=False (some hosts render those as grey ghost
+        entries)."""
+        app = self._app
+        actions: dict[int, object] = {}
+        flat: list[tuple[int, dict]] = [(0, {"children-display": "submenu"})]
+        items: list[GLib.Variant] = []
+        signature: list[tuple] = []
+
+        def add(item_id, label=None, action=None, separator: bool = False, children=None):
+            if separator:
+                props = {"type": "separator"}
+                signature.append(("sep",))
+                flat.append((item_id, props))
+                items.append(self._item_variant(item_id, props, []))
+                return
+            props = {"label": label, "enabled": True, "visible": True}
+            child_variants: list[GLib.Variant] = []
+            if children is not None:
+                props["children-display"] = "submenu"
+                child_sig = []
+                for child in children:
+                    if child[0] == "sep":
+                        child_id = child[1]
+                        child_props = {"type": "separator"}
+                        child_sig.append(("sep",))
+                    else:
+                        _kind, child_id, child_label, child_action, child_state = child
+                        child_props = {
+                            "label": child_label,
+                            "enabled": True,
+                            "visible": True,
+                        }
+                        if child_state is not None:
+                            child_props["toggle-type"] = "checkmark"
+                            child_props["toggle-state"] = child_state
+                        actions[child_id] = child_action
+                        child_sig.append(("item", child_label, child_state))
+                    flat.append((child_id, child_props))
+                    child_variants.append(
+                        self._item_variant(child_id, child_props, [])
+                    )
+                signature.append(("submenu", label, tuple(child_sig)))
+            else:
+                signature.append(("item", label))
+                if action is not None:
+                    actions[item_id] = action
+            flat.append((item_id, props))
+            items.append(self._item_variant(item_id, props, child_variants))
+
+        # Fixed, never-changing IDs for permanent items; per-account
+        # IDs allocated once per account and never reused (see __init__).
+        ID_OPEN_DEFAULT = 1
+        ID_ACCOUNTS_SUBMENU = 3
+        ID_SEP_AFTER_OPEN = 100
+        ID_SEP_BEFORE_MINIMIZE = 101
+        ID_SEP_BEFORE_QUIT = 102
+        ID_SUBMENU_SEP = 900
+        ID_ADD_ACCOUNT = 901
+        ID_MANAGE_ACCOUNTS = 902
+        ID_MINIMIZE = 90
+        ID_QUIT = 99
+
+        def account_entry(account):
+            win = app._views.get(account["id"])
+            unread = win.unread_count if win is not None else 0
+            label = account["name"] + (
+                f"  ({unread} unread)" if unread else ""
+            )
+            # No toggle/checkmark in the tray menu: several accounts can
+            # be open at once, so a check (which implies a single
+            # selected entry, like a radio mode) would be misleading.
+            # The active-profile checkmark lives in the main window's
+            # switcher, where exactly one account is active.
+            item_id = self._account_item_ids.get(account["id"])
+            if item_id is None:
+                item_id = self._next_dyn_id
+                self._next_dyn_id += 1
+                self._account_item_ids[account["id"]] = item_id
+            return (
+                "item", item_id, label,
+                lambda a=account: app.open_account(a), None,
+            )
+
+        accounts = app.store.accounts
+        add_spec = (
+            "item", ID_ADD_ACCOUNT, "Add account…",
+            lambda: app.prompt_add_account(self._parent_window()), None,
+        )
+        manage_spec = (
+            "item", ID_MANAGE_ACCOUNTS, "Manage accounts…",
+            lambda: app.show_manage_accounts(self._parent_window()), None,
+        )
+
+        if accounts:
+            default = accounts[0]
+            add(
+                ID_OPEN_DEFAULT, "Open WhatsApp",
+                lambda a=default: app.open_account(a),
+            )
+            add(ID_SEP_AFTER_OPEN, separator=True)
+        if len(accounts) > 1:
+            # The accordion: account selector + add/manage inside it,
+            # mirroring the collapsible "Mode" entry in other tray menus.
+            add(
+                ID_ACCOUNTS_SUBMENU, "Accounts",
+                children=[account_entry(a) for a in accounts]
+                + [("sep", ID_SUBMENU_SEP), add_spec, manage_spec],
+            )
+        elif accounts:
+            add(add_spec[1], add_spec[2], add_spec[3])
+            add(manage_spec[1], manage_spec[2], manage_spec[3])
+        add(ID_SEP_BEFORE_MINIMIZE, separator=True)
+        # Only meaningful while at least one window is visible; omitted
+        # entirely when every window is already minimized to the tray.
+        if app.any_window_visible():
+            add(ID_MINIMIZE, "Minimize to tray", lambda: app.minimize_to_tray())
+            add(ID_SEP_BEFORE_QUIT, separator=True)
+        add(ID_QUIT, "Quit WhatsApp", lambda: app.tray_quit())
+
+        self._actions = actions
+        self._flat = flat
+        self._menu_signature = tuple(signature)
+        return self._item_variant(0, {"children-display": "submenu"}, items)
+
+    def _rebuild_menu_if_changed(self) -> bool:
+        """Rebuild the menu; if (and only if) it differs from what the
+        host was last sent, cache it, bump the dbusmenu revision and
+        announce LayoutUpdated. Returns True when the host should
+        refetch the layout."""
+        root = self._build_menu()
+        if self._menu_signature == self._sent_signature:
+            return False
+        self._cached_layout = root
+        self._sent_signature = self._menu_signature
+        self._revision += 1
+        if self.registered and self._conn is not None:
+            try:
+                self._conn.emit_signal(
+                    None, "/MenuBar", "com.canonical.dbusmenu", "LayoutUpdated",
+                    GLib.Variant("(uu)", (self._revision, 0)),
+                )
+            except Exception:
+                pass
+        return True
+
+    def _menu_method_call(self, _conn, _sender, _path, _iface, method, params, invocation):
+        if method == "GetLayout":
+            # Signature is (u (ia{sv}av)): revision plus the single root
+            # item, not an array of items. (GNOME's AppIndicator extension
+            # rejects the array form and shows no menu at all.)
+            # Serve the cached layout that matches _sent_signature; only
+            # build a fresh one on the very first fetch. Rebuilding here
+            # on every call would hand the host a new layout under the
+            # same revision, which it merges with the old one.
+            if self._cached_layout is None:
+                self._cached_layout = self._build_menu()
+                self._sent_signature = self._menu_signature
+            root = self._cached_layout
+            builder = GLib.VariantBuilder.new(
+                GLib.VariantType.new("(u(ia{sv}av))")
+            )
+            builder.add_value(GLib.Variant("u", self._revision))
+            builder.add_value(root)
+            invocation.return_value(builder.end())
+        elif method == "GetGroupProperties":
+            ids, names = params.unpack()
+            if not self._flat:
+                self._build_menu()
+            wanted = set(ids) if ids else {i for i, _ in self._flat}
+            result = []
+            for item_id, props in self._flat:
+                if item_id not in wanted:
+                    continue
+                shown = {k: v for k, v in props.items() if not names or k in names}
+                result.append(
+                    GLib.Variant("(ia{sv})", (item_id, self._props_dict(shown)))
+                )
+            # Method replies must be tuple variants: (a(ia{sv})).
+            builder = GLib.VariantBuilder.new(
+                GLib.VariantType.new("(a(ia{sv}))")
+            )
+            builder.add_value(self._array_variant("a(ia{sv})", result))
+            invocation.return_value(builder.end())
+        elif method == "AboutToShow":
+            # True tells the host to re-fetch the layout -- only say so
+            # when the menu actually changed since it was last sent.
+            # Always saying True made GNOME refetch and stack a second
+            # copy of every item on top of the first.
+            # (Reply must be a tuple variant: (b), not a bare boolean.)
+            changed = self._rebuild_menu_if_changed()
+            invocation.return_value(GLib.Variant("(b)", (changed,)))
+        elif method == "Event":
+            item_id, event_id, _data, _ts = params.unpack()
+            if event_id == "clicked":
+                action = self._actions.get(int(item_id))
+                if action is not None:
+                    GLib.idle_add(lambda a=action: (a(), False)[1])
+            invocation.return_value(GLib.Variant("()", ()))
+        else:
+            invocation.return_error_literal(
+                Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_METHOD,
+                f"No such method {method}",
+            )
+
+
+class WhatsAppApp(Adw.Application):
+    def __init__(
+        self,
+        clear_data: bool = False,
+        only_account: str | None = None,
+        manage_on_start: bool = False,
+        no_tray: bool = False,
+        start_in_tray: bool = False,
+    ) -> None:
+        super().__init__(
+            application_id=APP_ID,
+            flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
+        )
+        self._clear_data = clear_data
+        self._only_account = only_account
+        self._manage_on_start = manage_on_start
+        self._no_tray = no_tray
+        self._start_in_tray = start_in_tray
+        self._quitting = False
+        self.tray: TrayIcon | None = None
+        self._tray_hold = False
+        self.store = AccountStore()
+        # Every opened account has exactly one AccountView, either as a
+        # page in the single main window or in a detached window.
+        self._views: dict[str, AccountView] = {}
+        self._main_window: MainWindow | None = None
+        self._detached: dict[str, StandaloneWindow] = {}
+        # Notification clicks land here: app.open-account <account-id>
+        open_action = Gio.SimpleAction.new("open-account", GLib.VariantType.new("s"))
+        open_action.connect("activate", self._on_open_account_action)
+        self.add_action(open_action)
+
+    def _on_open_account_action(self, _action, param) -> None:
+        if param is None:
+            return
+        account = self.store.get(param.get_string())
+        if account is not None:
+            self.open_account(account)
+
+    # ---------- tray ----------
+    def _start_tray(self) -> None:
+        if self.tray is not None or self._no_tray:
+            return
+        tray = TrayIcon(self)
+        if tray.setup():
+            self.tray = tray
+            if not self._tray_hold:
+                self.hold()  # keep running while windows are closed to tray
+                self._tray_hold = True
+
+    def set_tray_enabled(self, enabled: bool) -> None:
+        self.store.settings["tray"] = enabled
+        self.store.save()
+        if enabled:
+            if not self._no_tray:
+                self._start_tray()
+        elif self.tray is not None:
+            self.tray.teardown()
+            self.tray = None
+            if self._tray_hold:
+                self.release()
+                self._tray_hold = False
+
+    # ---------- autostart in tray ----------
+    def _autostart_file(self) -> Path:
+        return config_dir() / "autostart" / f"{APP_ID}.desktop"
+
+    def autostart_tray_enabled(self) -> bool:
+        return self._autostart_file().exists()
+
+    def set_autostart_tray(self, enabled: bool) -> None:
+        """Write/remove the XDG autostart entry that launches this
+        binary hidden in the tray at login (warm start, no cold load)."""
+        path = self._autostart_file()
+        if not enabled:
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return
+        raw = sys.argv[0]
+        if "/" in raw:
+            exe = str(Path(raw).expanduser())
+            if not Path(exe).is_absolute():
+                exe = str((Path.cwd() / exe).resolve())
+        else:
+            exe = shutil.which(raw) or raw
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            f"Name={APP_NAME}\n"
+            "Comment=Unofficial WhatsApp Web Client\n"
+            f"Exec={shlex.quote(exe)} --start-in-tray\n"
+            f"Icon={APP_ID}\n"
+            "Terminal=false\n"
+            "Categories=Network;Chat;InstantMessaging;\n"
+            "X-GNOME-Autostart-enabled=true\n"
+        )
+
+    def refresh_tray(self) -> None:
+        if self.tray is not None:
+            self.tray.refresh()
+
+    def tray_activate(self) -> None:
+        # Single-window model: clicking the tray icon just shows the
+        # main window (at whichever account was last active).
+        host = self.ensure_main_window()
+        host.present()
+        host.set_visible(True)
+        self.refresh_tray()
+
+    def minimize_to_tray(self) -> None:
+        windows = list(self._detached.values())
+        if self._main_window is not None:
+            windows.append(self._main_window)
+        for win in windows:
+            win._save_window_state()
+            win.set_visible(False)
+        self.refresh_tray()
+
+    def any_window_visible(self) -> bool:
+        if self._main_window is not None and self._main_window.get_visible():
+            return True
+        return any(w.get_visible() for w in self._detached.values())
+
+    def tray_quit(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
+        if self.tray is not None:
+            self.tray.teardown()
+            self.tray = None
+        if self._tray_hold:
+            self.release()
+            self._tray_hold = False
+
+        # Orderly shutdown in three steps, all while the main loop keeps
+        # running (never exit it with web processes still flushing):
+        # 1. Ask every WebView to close (try_close handshake).
+        # 2. Short grace period, then destroy the windows and DROP all
+        #    Python references to views/windows so the widgets actually
+        #    finalize. Holding refs (e.g. in _views) kept web processes
+        #    alive past app exit, where WebKit's watchdog later killed
+        #    them mid-write ("WebProcess didn't exit as expected").
+        # 3. Poll until no child processes (WebKitNetwork/Web) remain,
+        #    capped at 4s, then quit for real.
+        for view in list(self._views.values()):
+            try:
+                view._webview.stop_loading()
+                view._webview.try_close()
+            except Exception as exc:
+                print(f"WhatsApp: WebKit close request failed: {exc}", file=sys.stderr)
+        GLib.timeout_add(300, self._quit_teardown_windows)
+
+    def _quit_teardown_windows(self) -> bool:
+        windows = list(self._detached.values())
+        if self._main_window is not None:
+            windows.append(self._main_window)
+        for window in windows:
+            window._force_close = True
+            window.close()
+        # Break view <-> window reference cycles and drop the registries
+        # so every WebView widget finalizes and its web process exits.
+        for view in list(self._views.values()):
+            view._detach_owner_signal()
+            view.owner = None
+        self._views.clear()
+        self._detached.clear()
+        self._main_window = None
+        self._quit_deadline = time.monotonic() + 4.0
+        self._quit_escalated = False
+        GLib.timeout_add(100, self._quit_poll_children)
+        return GLib.SOURCE_REMOVE
+
+    def _quit_poll_children(self) -> bool:
+        # Wait for our own WebKit child processes to exit on their own
+        # (storage fully flushed). If any are still hanging after ~1.5s,
+        # SIGTERM them (exact PIDs of our direct children only, never a
+        # pattern kill); at the 4s deadline SIGKILL whatever remains and
+        # quit regardless, so shutdown can never hang forever.
+        pids = self._child_pids()
+        if not pids:
+            self.quit()
+            return GLib.SOURCE_REMOVE
+        now = time.monotonic()
+        if not self._quit_escalated and now >= self._quit_deadline - 2.5:
+            self._quit_escalated = True
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except Exception:
+                    pass
+        if now >= self._quit_deadline:
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:
+                    pass
+            self.quit()
+            return GLib.SOURCE_REMOVE
+        return True  # keep polling
+
+    @staticmethod
+    def _child_pids() -> set[int]:
+        """Direct child process ids of this process (WebKitNetworkProcess,
+        WebKitWebProcess / bwrap). Empty on non-Linux or read errors."""
+        pids: set[int] = set()
+        try:
+            for tid in os.listdir("/proc/self/task"):
+                try:
+                    with open(f"/proc/self/task/{tid}/children") as fh:
+                        pids.update(int(p) for p in fh.read().split())
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return pids
+
+    # ---------- account windows ----------
+    def ensure_main_window(self) -> MainWindow:
+        if self._main_window is None:
+            self._main_window = MainWindow(self)
+        return self._main_window
+
+    def open_account(self, account: dict, new_window: bool = False) -> AccountView:
+        """Show an account: switch to its page in the main window, or
+        present its detached window if it was opened in a new window."""
+        if new_window:
+            return self.open_detached(account)
+        detached = self._detached.get(account["id"])
+        if detached is not None:
+            detached.present()
+            detached.set_visible(True)
+            self.refresh_tray()
+            return detached._view
+        host = self.ensure_main_window()
+        view = self._views.get(account["id"])
+        if view is None:
+            # Realize the window before creating the WebView so its
+            # first load starts exactly once, fully attached, instead
+            # of starting unrealized and restarting on realize.
+            host.present()
+            view = host.add_account(account)
+        host.show_account(account["id"])
+        host.present()
+        host.set_visible(True)
+        self.refresh_tray()  # a window is visible now: offer "Minimize to tray"
+        return view
+
+    def open_detached(self, account: dict) -> AccountView:
+        """Open an account in its own top-level window by *reparenting*
+        its existing view out of the main window. The same WebView (and
+        web process) is reused, so the account's IndexedDB/storage is
+        never opened by two processes at once and the page never reloads."""
+        existing = self._detached.get(account["id"])
+        if existing is not None:
+            existing.present()
+            existing.set_visible(True)
+            self.refresh_tray()
+            return existing._view
+        view = self._views.get(account["id"])
+        if view is not None:
+            host = self._main_window
+            if host is not None:
+                host.detach_view(view)
+            else:
+                view._detach_owner_signal()
+                view.owner = None
+        else:
+            view = AccountView(self, account, clear_data=self._clear_data)
+            self._views[account["id"]] = view
+        win = StandaloneWindow(self, view)
+        self._detached[account["id"]] = win
+        win.present()
+        win.set_visible(True)
+        self.refresh_tray()
+        if self._main_window is not None:
+            self._main_window._save_window_state()
+        return view
+
+    def move_to_main(self, account: dict) -> AccountView:
+        """Move a detached account back into the main window by
+        reparenting its view (the reverse of open_detached; same
+        WebView, no reload, no storage handover)."""
+        win = self._detached.get(account["id"])
+        if win is not None:
+            view = win.release_view()
+            win._force_close = True
+            win.close()
+            self._detached.pop(account["id"], None)
+            host = self.ensure_main_window()
+            host.adopt_view(view)
+            host.show_account(account["id"])
+            host.present()
+            host.set_visible(True)
+            self.refresh_tray()
+            return view
+        return self.open_account(account)
+
+    def discard_view(self, view: AccountView) -> None:
+        """Remove an account's view from whichever window hosts it and
+        unregister it (the WebView is destroyed with the widget)."""
+        account_id = view._account_id
+        detached = self._detached.pop(account_id, None)
+        if detached is not None:
+            detached._save_window_state()
+            detached._force_close = True
+            detached.close()
+        elif self._main_window is not None:
+            self._main_window._save_window_state()
+            was_active = self._main_window.active_view() is view
+            self._main_window.remove_account_view(view)
+            if was_active:
+                # Auto-switch to the next remaining profile instead of
+                # leaving the main window on an empty/stale page.
+                self._main_window.activate_sibling_after(account_id)
+        self._views.pop(account_id, None)
+        view.owner = None
+        if self._main_window is not None:
+            self._main_window._save_window_state()
+
+    def _close_account_window(self, account_id: str) -> None:
+        view = self._views.get(account_id)
+        if view is not None:
+            self.discard_view(view)
+
+    def _on_standalone_destroyed(self, win: StandaloneWindow) -> None:
+        self._detached.pop(win._account_id, None)
+        # Only unregister if the window still owns the view; after a
+        # reparent (release_view) the same view lives on in the main
+        # window and must stay registered.
+        if (
+            self._views.get(win._account_id) is win._view
+            and win._view.owner is win
+        ):
+            self._views.pop(win._account_id, None)
+
+    def _on_main_destroyed(self, win: MainWindow) -> None:
+        if self._main_window is win:
+            self._main_window = None
+
+    def do_activate(self) -> None:
+        # Single-window model: opening the app shows the main window
+        # at the requested/last-used account instead of one window
+        # per account. Other accounts load lazily when first opened.
+        if self._only_account:
+            account = self.store.find(self._only_account) or self.store.add(
+                self._only_account
+            )
+        else:
+            host = self.ensure_main_window()
+            account = (
+                self.store.find(host._last_account_id)
+                if host._last_account_id
+                else None
+            ) or self.store.accounts[0]
+        self.open_account(account)
+        if not self._only_account:
+            # Restore last session's open pages/windows (saved in
+            # main.json): background pages are recreated (they load
+            # lazily on switch), detached windows reopen as they were.
+            host = self.ensure_main_window()
+            for aid in getattr(host, "_restore_open", []):
+                other = self.store.get(aid)
+                if other is not None and aid not in self._views:
+                    host.add_account(other)
+            for aid in getattr(host, "_restore_detached", []):
+                other = self.store.get(aid)
+                if other is not None and aid not in self._detached:
+                    self.open_detached(other)
+        if self._start_in_tray and not self._manage_on_start:
+            # Warm start: the main window/page already exists and is
+            # loading; start the tray, then hide the window so the
+            # session stays warm in the tray instead of cold-starting
+            # (with WhatsApp's QR flash) on first use after login.
+            def hide_to_tray() -> bool:
+                if not self._no_tray and self.store.settings.get("tray", True):
+                    self._start_tray()
+                    if self.tray is not None and self._main_window is not None:
+                        self._main_window._save_window_state()
+                        self._main_window.set_visible(False)
+                        self.refresh_tray()
+                return False
+
+            GLib.idle_add(hide_to_tray)
+        if self._manage_on_start:
+            parent = self.ensure_main_window()
+            GLib.idle_add(lambda: (self.show_manage_accounts(parent), False)[1])
+        if (
+            not self._no_tray
+            and self.tray is None
+            and self.store.settings.get("tray", True)
+        ):
+            GLib.idle_add(lambda: (self._start_tray(), False)[1])
+
+    # ---------- add / manage accounts UI ----------
+    def prompt_add_account(self, parent) -> None:
+        entry = Gtk.Entry(placeholder_text="Account name, e.g. Work")
+        dialog = Adw.AlertDialog(
+            heading="Add WhatsApp account",
+            body=(
+                "Each account has its own separate login. Give this one a "
+                "name, then scan its QR code in the new window."
+            ),
+        )
+        dialog.set_extra_child(entry)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("add", "Add account")
+        dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("add")
+
+        def do_add():
+            name = entry.get_text().strip() or "Account"
+            account = self.store.add(name)
+            win = self.open_account(account)
+            self.refresh_tray()
+            win._toast(f"Account '{name}' added — link it by scanning the QR code")
+
+        def on_response(_d, response):
+            if response == "add":
+                do_add()
+
+        dialog.connect("response", on_response)
+        entry.connect("activate", lambda *_: (do_add(), dialog.close()))
+        entry.grab_focus()
+        dialog.present(parent)
+
+    def prompt_rename_account(self, parent, account: dict, refresh) -> None:
+        entry = Gtk.Entry(text=account["name"])
+        entry.select_region(0, -1)
+        dialog = Adw.AlertDialog(
+            heading=f"Rename '{account['name']}'",
+            body=(
+                "Only the name changes — this account keeps its own "
+                "separate login and settings."
+            ),
+        )
+        dialog.set_extra_child(entry)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("rename", "Rename")
+        dialog.set_response_appearance("rename", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("rename")
+
+        def warn(heading: str, body: str) -> None:
+            # Shown after this dialog closes (idle), so the two dialogs
+            # never stack on top of each other.
+            def show() -> bool:
+                info = Adw.AlertDialog(heading=heading, body=body)
+                info.add_response("ok", "OK")
+                info.present(parent)
+                return False
+
+            GLib.idle_add(show)
+
+        def apply() -> bool:
+            new_name = entry.get_text().strip()
+            if not new_name:
+                warn("Name can't be empty", "Give the account a name first.")
+                return False
+            if any(
+                a["id"] != account["id"]
+                and a["name"].lower() == new_name.lower()
+                for a in self.store.accounts
+            ):
+                warn(
+                    "Name already in use",
+                    f"Another account is already called '{new_name}'.",
+                )
+                return False
+            if new_name == account["name"]:
+                return True
+            if not self.store.rename(account["id"], new_name):
+                return False
+            view = self._views.get(account["id"])
+            if view is not None:
+                # Live-update the open pane's title/switcher, no restart.
+                view._account_name = new_name
+                view.emit("unread-changed")
+            refresh()
+            self.refresh_tray()
+            return True
+
+        def on_response(_d, response):
+            if response == "rename":
+                apply()
+
+        dialog.connect("response", on_response)
+        entry.connect(
+            "activate",
+            lambda *_: (apply() and dialog.close()) or None,
+        )
+        entry.grab_focus()
+        dialog.present(parent)
+
+    def show_privacy_permissions(self, parent) -> None:
+        """Standalone dialog for the site-permission categories granted
+        to whatsapp.com (camera / microphone / notifications /
+        location). Changes apply to WhatsApp's next permission request;
+        a reload may be needed for it to pick up a newly granted one."""
+        dialog = Adw.Dialog(
+            title="Privacy permissions",
+            content_width=440,
+            content_height=-1,
+            follows_content_size=True,
+            can_close=True,
+        )
+        outer = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            margin_top=18, margin_bottom=18, margin_start=18, margin_end=18,
+        )
+        outer.set_size_request(400, -1)
+        outer.set_halign(Gtk.Align.CENTER)
+        outer.set_valign(Gtk.Align.CENTER)
+        outer.set_hexpand(False)
+        outer.set_vexpand(False)
+        intro = Gtk.Label(
+            label=(
+                "Choose what WhatsApp Web may access on this computer. "
+                "Camera and microphone are requested separately for "
+                "calls and photos."
+            ),
+            wrap=True,
+            xalign=0,
+        )
+        intro.set_max_width_chars(48)
+        outer.append(intro)
+
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        for title, subtitle, key in (
+            ("Camera", "Allow WhatsApp to use your camera", "perm_camera"),
+            ("Microphone", "Allow WhatsApp to use your microphone", "perm_microphone"),
+            ("Notifications", "Allow WhatsApp desktop notifications", "perm_notifications"),
+            ("Location", "Allow WhatsApp to access your location", "perm_location"),
+        ):
+            row = Adw.SwitchRow(
+                title=title,
+                subtitle=subtitle,
+                active=bool(self.store.settings.get(key, True)),
+            )
+
+            def on_toggle(switch_row, _p, k=key):
+                self.store.settings[k] = switch_row.get_active()
+                self.store.save()
+
+            row.connect("notify::active", on_toggle)
+            listbox.append(row)
+        outer.append(listbox)
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header_title = Gtk.Label(label="Privacy permissions")
+        header_title.add_css_class("title")
+        header.set_title_widget(header_title)
+        toolbar.add_top_bar(header)
+        toolbar.set_content(outer)
+        dialog.set_child(toolbar)
+        dialog.present(parent)
+
+    def show_manage_accounts(self, parent) -> None:
+        # Size to the content instead of a fixed 460x400 box: a fixed
+        # height stretched the accounts list (and everything in it) over
+        # a large empty area when only a couple of accounts exist.
+        dialog = Adw.Dialog(
+            title="WhatsApp accounts",
+            content_width=440,
+            content_height=-1,
+            follows_content_size=True,
+            # Explicitly allow Esc / clicking the scrim outside the
+            # dialog to close it, on top of the close button below.
+            can_close=True,
+        )
+        outer = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            margin_top=18, margin_bottom=18, margin_start=18, margin_end=18,
+        )
+        outer.set_size_request(400, -1)
+        # Centered at a fixed width instead of filling the dialog: a
+        # wrapping label's natural width is its unwrapped text width,
+        # which would otherwise stretch the whole content to ~740px.
+        outer.set_halign(Gtk.Align.CENTER)
+        outer.set_valign(Gtk.Align.CENTER)
+        outer.set_hexpand(False)
+        outer.set_vexpand(False)
+        intro = Gtk.Label(
+            label=(
+                "Each account is logged in separately and stored only on "
+                "this computer. Open several at once, or add/remove them here."
+            ),
+            wrap=True,
+            xalign=0,
+        )
+        intro.set_max_width_chars(48)
+        outer.append(intro)
+
+        def section_label(text: str) -> Gtk.Label:
+            label = Gtk.Label(label=text, xalign=0)
+            label.add_css_class("caption")
+            return label
+
+        def settings_row(title: str, subtitle: str, key: str) -> Adw.SwitchRow:
+            row = Adw.SwitchRow(
+                title=title,
+                subtitle=subtitle,
+                active=bool(self.store.settings.get(key, True)),
+            )
+
+            def on_toggle(switch_row, _pspec):
+                self.store.settings[key] = switch_row.get_active()
+                self.store.save()
+                if key == "tray":
+                    self.set_tray_enabled(switch_row.get_active())
+                elif key == "title_badge":
+                    if self._main_window is not None:
+                        self._main_window._sync_switcher()
+                    for win in self._detached.values():
+                        win._sync_header()
+
+            row.connect("notify::active", on_toggle)
+            return row
+
+        outer.append(section_label("Tray"))
+        settings_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        settings_list.add_css_class("boxed-list")
+        settings_list.append(
+            settings_row(
+                "Show tray icon",
+                "GNOME needs the AppIndicator extension",
+                "tray",
+            )
+        )
+        settings_list.append(
+            settings_row(
+                "Close window to tray",
+                "Closing a window hides it instead of quitting",
+                "close_to_tray",
+            )
+        )
+        autostart_row = Adw.SwitchRow(
+            title="Start in tray at login (warm start)",
+            subtitle="Launch hidden in the tray so chats are ready instantly",
+            active=self.autostart_tray_enabled(),
+        )
+        autostart_row.connect(
+            "notify::active",
+            lambda row, _p: self.set_autostart_tray(row.get_active()),
+        )
+        settings_list.append(autostart_row)
+        outer.append(settings_list)
+
+        outer.append(section_label("Window"))
+        window_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        window_list.add_css_class("boxed-list")
+        window_list.append(
+            settings_row(
+                "Show unread badge in title bar",
+                "Display unread message count next to the window title",
+                "title_badge",
+            )
+        )
+        outer.append(window_list)
+
+        outer.append(section_label("Accounts"))
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        # Natural height (no vexpand): the list is only as tall as its
+        # rows, capped so many accounts scroll instead of stretching
+        # the dialog.
+        scroll = Gtk.ScrolledWindow(vexpand=False)
+        scroll.set_propagate_natural_height(True)
+        scroll.set_max_content_height(300)
+        scroll.set_child(listbox)
+        outer.append(scroll)
+
+        def refresh():
+            for row in list(listbox):
+                listbox.remove(row)
+            for account in self.store.accounts:
+                # Flat row: name (+ unread pill) and Open/Remove buttons
+                # always visible -- the account accordion lives in the
+                # tray menu, not here.
+                row_box = Gtk.Box(
+                    orientation=Gtk.Orientation.HORIZONTAL, spacing=8,
+                    margin_top=6, margin_bottom=6, margin_start=12, margin_end=12,
+                )
+                label = Gtk.Label(
+                    label=account["name"], xalign=0, hexpand=True
+                )
+                label.add_css_class("title-4")
+                label.set_ellipsize(Pango.EllipsizeMode.END)
+                row_box.append(label)
+                win = self._views.get(account["id"])
+                if win is not None and win.unread_count:
+                    badge = Gtk.Label(label=f"({win.unread_count})")
+                    badge.add_css_class("wa-badge")
+                    badge.set_valign(Gtk.Align.CENTER)
+                    row_box.append(badge)
+                # Icon-only row actions: text buttons squeezed the
+                # account name to an ellipsis. Tooltips carry the labels.
+                rename_btn = Gtk.Button(
+                    icon_name="document-edit-symbolic", tooltip_text="Rename"
+                )
+                rename_btn.add_css_class("flat")
+                rename_btn.set_valign(Gtk.Align.CENTER)
+                rename_btn.connect(
+                    "clicked",
+                    lambda *_a, a=account: self.prompt_rename_account(parent, a, refresh),
+                )
+                row_box.append(rename_btn)
+                open_btn = Gtk.Button(
+                    icon_name=APP_ID, tooltip_text="Open"
+                )
+                open_btn.add_css_class("flat")
+                open_btn.set_valign(Gtk.Align.CENTER)
+                open_btn.connect(
+                    "clicked",
+                    lambda *_a, a=account: self.open_account(a),
+                )
+                row_box.append(open_btn)
+                # Detach lives here (account management), not on the
+                # main window. Clicking it again just presents the
+                # already-detached window.
+                detach_btn = Gtk.Button(
+                    icon_name="window-new-symbolic",
+                    tooltip_text="Open in new window",
+                )
+                detach_btn.add_css_class("flat")
+                detach_btn.set_valign(Gtk.Align.CENTER)
+                detach_btn.connect(
+                    "clicked",
+                    lambda *_a, a=account: self.open_detached(a),
+                )
+                row_box.append(detach_btn)
+                remove_btn = Gtk.Button(
+                    icon_name="user-trash-symbolic", tooltip_text="Remove"
+                )
+                remove_btn.add_css_class("destructive-action")
+                remove_btn.set_valign(Gtk.Align.CENTER)
+                remove_btn.connect(
+                    "clicked",
+                    lambda *_a, a=account: self._confirm_remove_account(a, parent, refresh),
+                )
+                row_box.append(remove_btn)
+                row = Gtk.ListBoxRow()
+                row.set_child(row_box)
+                listbox.append(row)
+
+        refresh()
+        add_btn = Gtk.Button(
+            icon_name="list-add-symbolic", label="Add account…"
+        )
+        add_btn.set_halign(Gtk.Align.CENTER)
+        add_btn.set_size_request(220, -1)
+        add_btn.connect("clicked", lambda *_: self.prompt_add_account(parent))
+        outer.append(add_btn)
+        # Header bar inside the dialog's ToolbarView: AdwDialog then
+        # supplies its own (single, circled) close button in it.
+        # Adding our own window-close button on top would double it.
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header_title = Gtk.Label(label="WhatsApp accounts")
+        header_title.add_css_class("title")
+        header.set_title_widget(header_title)
+        toolbar.add_top_bar(header)
+        toolbar.set_content(outer)
+        dialog.set_child(toolbar)
+        dialog.present(parent)
+
+    def _confirm_remove_account(self, account: dict, parent, refresh) -> None:
+        if len(self.store.accounts) <= 1:
+            dialog = Adw.AlertDialog(
+                heading="Can't remove the only account",
+                body="Add a second account first, then you can remove this one.",
+            )
+            dialog.add_response("ok", "OK")
+            dialog.present(parent)
+            return
+        dialog = Adw.AlertDialog(
+            heading=f"Remove '{account['name']}'?",
+            body=(
+                "This closes its window and deletes its stored login from "
+                "this computer. The account itself and your chats are not "
+                "affected — you can link it again any time."
+            ),
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Remove account")
+        dialog.set_response_appearance(
+            "remove", Adw.ResponseAppearance.DESTRUCTIVE
+        )
+        dialog.set_default_response("cancel")
+
+        def on_response(_d, response):
+            if response != "remove":
+                return
+            self._close_account_window(account["id"])
+            for p in (
+                data_profiles_dir() / account["id"],
+                cache_profiles_dir() / account["id"],
+            ):
+                shutil.rmtree(p, ignore_errors=True)
+            self.store.remove(account["id"])
+            if self._main_window is not None:
+                self._main_window._sync_switcher()
+            refresh()
+            self.refresh_tray()
+
+        dialog.connect("response", on_response)
+        dialog.present(parent)
+
+
+def _app_is_running() -> bool:
+    """True if another instance owns our D-Bus application id. Used to
+    refuse --clear-data while the app is running: deleting profile
+    directories under live WebKit processes corrupts their storage
+    (observed in the wild via the old desktop-file ClearData action)."""
+    try:
+        conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        owns = conn.call_sync(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "NameHasOwner",
+            GLib.Variant("(s)", (APP_ID,)), None,
+            Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+        )
+        return bool(owns.unpack()[0])
+    except Exception:
+        return False
+
+
+def clear_profile() -> None:
+    """Delete every account's stored login/profile (account names and
+    window sizes are kept; logins are gone and must be re-linked)."""
+    migrate_legacy_profile()
+    for base in (data_dir(), cache_dir()):
+        shutil.rmtree(base / "profiles", ignore_errors=True)
+        if base.exists():
+            for child in list(base.iterdir()):
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    child.unlink(missing_ok=True)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="whatsapp", description=APP_NAME)
+    parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION}")
+    parser.add_argument(
+        "--clear-data",
+        action="store_true",
+        help="delete the stored WhatsApp Web login/profile and exit",
+    )
+    parser.add_argument(
+        "--launch-after-clear",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--account",
+        metavar="NAME",
+        help=(
+            "open only this account (by name or id); creates it if it "
+            "does not exist yet, ready for its own QR-code login"
+        ),
+    )
+    parser.add_argument(
+        "--manage-accounts",
+        action="store_true",
+        help="open the account manager dialog on launch",
+    )
+    parser.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="disable the system tray icon / close-to-tray for this run",
+    )
+    parser.add_argument(
+        "--start-in-tray",
+        action="store_true",
+        help="start hidden in the system tray (warm start, used by autostart)",
+    )
+    args = parser.parse_args(argv)
+
+    # Silence one known-harmless GDK warning: WebKitGTK's rendering
+    # pipeline sometimes presents a frame whose timestamp GDK's frame
+    # clock already recorded ("Duplicate call to
+    # gdk_frame_timings_presented()"). It has no functional effect;
+    # every other GDK warning still goes to the default handler.
+    def _filter_gdk_warning(domain, level, message, _data) -> None:
+        if "gdk_frame_timings_presented" in message:
+            return
+        GLib.log_default_handler(domain, level, message)
+
+    try:
+        GLib.log_set_handler(
+            "Gdk", GLib.LogLevelFlags.LEVEL_WARNING, _filter_gdk_warning, None
+        )
+    except Exception:
+        pass
+
+    # WebKit's bubblewrap sandbox hides camera/microphone devices from
+    # the web process, so WhatsApp reports "Camera not found" even when
+    # the hardware, PipeWire and GStreamer elements are all present.
+    # This wrapper only ever loads WhatsApp Web, so run the web
+    # process unsandboxed (respect an explicit user override).
+    os.environ.setdefault("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1")
+    # With devices visible, WebKitGTK's DMA-BUF renderer can hang video
+    # frames indefinitely (camera light on, page stuck on its loading
+    # spinner). Fall back to the software path for media rendering.
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+
+    if args.clear_data and not args.launch_after_clear:
+        if _app_is_running():
+            print(
+                f"{APP_NAME} is running; quit it first, then clear data.",
+                file=sys.stderr,
+            )
+            return 1
+        clear_profile()
+        print("Cleared WhatsApp profile data.")
+        return 0
+    if args.clear_data:
+        clear_profile()
+
+    # Small CSS: unread badge pill in the header bar.
+    css = Gtk.CssProvider()
+    css.load_from_string(
+        ".wa-badge { background: #25d366; color: #052e16; font-weight: 700;"
+        " border-radius: 999px; padding: 1px 8px; font-size: 12px; }"
+        "progressbar trough { min-height: 3px; border: none; }"
+    )
+    Gtk.StyleContext.add_provider_for_display(
+        __import__("gi").repository.Gdk.Display.get_default(),
+        css,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+    )
+
+    app = WhatsAppApp(
+        clear_data=args.clear_data,
+        only_account=args.account,
+        manage_on_start=args.manage_accounts,
+        no_tray=args.no_tray,
+        start_in_tray=args.start_in_tray,
+    )
+    return app.run(sys.argv[:1])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

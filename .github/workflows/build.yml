@@ -1,0 +1,83 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  fedora:
+    name: RPM + AppImage (Fedora)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf install -y git rpm-build python3 python3-gobject gtk4 libadwaita \
+            webkitgtk6.0 curl file squashfs-tools
+      - uses: actions/checkout@v4
+      - name: Syntax check
+        run: python3 -m py_compile whatsapp
+      - name: Build RPM
+        run: |
+          ./packaging/build-rpm.sh
+          cp ~/rpmbuild/RPMS/noarch/whatsapp-*.rpm .
+      - name: Build AppImage
+        run: |
+          mkdir -p .build-tmp
+          TMPDIR="$PWD/.build-tmp" ./packaging/build-appimage.sh
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fedora-packages
+          path: |
+            whatsapp-*.rpm
+            WhatsApp-*.AppImage
+
+  ubuntu:
+    name: DEB (Ubuntu/Debian)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev python3
+      - name: Syntax check
+        run: python3 -m py_compile whatsapp
+      - name: Build DEB (amd64 + arm64)
+        run: |
+          ./packaging/build-deb.sh
+          ./packaging/build-deb.sh arm64
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-package
+          path: whatsapp_*.deb
+
+  flatpak:
+    name: Flatpak (any distro)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Flatpak tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build Flatpak bundle
+        run: |
+          flatpak-builder --user --repo=repo --install-deps-from=flathub \
+            --force-clean --disable-rofiles-fuse \
+            build-dir packaging/com.whatsapp.desktop.yml
+          flatpak build-bundle repo whatsapp.flatpak com.whatsapp.desktop
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-bundle
+          path: whatsapp.flatpak

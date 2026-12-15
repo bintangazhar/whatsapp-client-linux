@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.whatsapp.desktop</id>
+  <launchable type="desktop-id">com.whatsapp.desktop.desktop</launchable>
+
+  <name>WhatsApp</name>
+  <summary>Unofficial native WhatsApp client for Linux</summary>
+  <description>
+    <p>
+      A native GTK 4 / libadwaita / WebKitGTK wrapper around WhatsApp Web for
+      Linux: no Electron, no bundled Chromium. Persistent
+      multi-account logins, system tray, borderless mode, and system
+      dark/light support, using the web stack your distribution already ships.
+    </p>
+    <p>
+      This is an unofficial community project and is not affiliated with or
+      endorsed by Meta Platforms, Inc. WhatsApp does not publish an official
+      Linux desktop app; the only official clients are the mobile apps and
+      WhatsApp Web.
+    </p>
+  </description>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <developer id="io.github.bintangazhar">
+    <name>Bintang Azhar</name>
+    <email>bintangazhar444@gmail.com</email>
+    <url>https://github.com/bintangazhar</url>
+  </developer>
+
+  <url type="homepage">https://github.com/bintangazhar/whatsapp-client-linux</url>
+  <url type="bugtracker">https://github.com/bintangazhar/whatsapp-client-linux/issues</url>
+  <url type="vcs-browser">https://github.com/bintangazhar/whatsapp-client-linux</url>
+
+  <provides>
+    <binary>whatsapp</binary>
+  </provides>
+
+  <categories>
+    <category>Network</category>
+    <category>Chat</category>
+    <category>InstantMessaging</category>
+  </categories>
+  <keywords>
+    <keyword>whatsapp</keyword>
+    <keyword>chat</keyword>
+    <keyword>messaging</keyword>
+  </keywords>
+
+  <icon type="stock">com.whatsapp.desktop</icon>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-audio">intense</content_attribute>
+    <content_attribute id="social-contacts">intense</content_attribute>
+    <content_attribute id="social-info">intense</content_attribute>
+  </content_rating>
+
+  <releases>
+    <release version="1.0.0" date="2026-12-15">
+      <description>
+        <p>Initial public release: multi-account WhatsApp Web client with
+        system tray, borderless mode, and RPM/AppImage builds.</p>
+      </description>
+    </release>
+  </releases>
+</component>
