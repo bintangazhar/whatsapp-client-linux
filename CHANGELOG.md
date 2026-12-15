@@ -11,12 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - In-app camera: GStreamer capture feeding WhatsApp Web's `getUserMedia`, so
   *Take photo* works with MJPEG webcams that WebKitGTK's capture cannot start.
-- "Open in Chrome" per account (Manage accounts) for voice/video calls.
 
 ### Fixed
 
 - Desktop notifications, first-launch window size, tray *Open WhatsApp*
   reopening the last active account.
+- Camera capture falls back to video-only when microphone capture fails, and
+  the capture polyfill is injected into subframes too.
 - WebRTC is enabled where the system WebKitGTK supports it.
 
 ## [1.0.0] - 2026-12-15

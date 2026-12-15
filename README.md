@@ -74,9 +74,9 @@ instead of bundling a second browser.
   captures with GStreamer itself and hands frames to WhatsApp Web, so *Take
   photo* and video messages work without leaving the app.
 - **Calls**: WhatsApp voice/video calls need WebRTC, which distribution
-  WebKitGTK builds (e.g. Fedora's) ship disabled. For calls, use the browser
-  button in *Manage accounts…* to open that account in Chrome/Chromium with its
-  own profile. Web notifications are pre-approved for `web.whatsapp.com`.
+  WebKitGTK builds (e.g. Fedora's) ship disabled. Where the system WebKitGTK
+  supports WebRTC, calls work in-app; otherwise use WhatsApp Web in a browser
+  or your phone. Web notifications are pre-approved for `web.whatsapp.com`.
 - **Downloads** go to `~/Downloads` with a confirmation toast; external links
   open in your system browser (`mailto:`/`tel:` handled too).
 - **Small packages**: single-file Python/PyGObject program; no Electron, no bundled
@@ -214,8 +214,9 @@ sha256sum -c SHA256SUMS
 1. Launch WhatsApp: WhatsApp Web shows a QR code.
 2. On your phone: **WhatsApp → Settings → Linked devices → Link a device**, then
    scan the QR code.
-3. Done. Chats, calls and media work as they do in a browser tab: but in a
-   native window that stays logged in.
+3. Done. Chats and media work as they do in a browser tab (and calls too,
+   where the system WebKitGTK supports WebRTC), in a native window that stays
+   logged in.
 
 ### Multiple accounts
 
