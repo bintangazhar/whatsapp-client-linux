@@ -11,6 +11,7 @@ with an icon, dock entry and unread count in the title bar.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -31,6 +32,19 @@ gi.require_version("WebKit", "6.0")
 gi.require_version("Pango", "1.0")
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, WebKit  # noqa: E402
+
+# Optional: GStreamer + JavaScriptCore power the in-app camera (see
+# NativeCamera). Without them the app still runs; the camera then falls
+# back to WebKit's own capture path.
+try:
+    gi.require_version("Gst", "1.0")
+    gi.require_version("JavaScriptCore", "6.0")
+    from gi.repository import Gst, JavaScriptCore  # noqa: E402
+
+    Gst.init(None)
+except (ImportError, ValueError):
+    Gst = None
+    JavaScriptCore = None
 
 # Internal reverse-DNS application ID required by GNOME/Gio. The
 # user-visible name is APP_NAME ("WhatsApp") and the binary is `whatsapp`.
@@ -229,6 +243,376 @@ def is_internal_url(url: str) -> bool:
     return any(host == s or host.endswith("." + s) for s in INTERNAL_SUFFIXES)
 
 
+# --- In-app camera -------------------------------------------------------
+#
+# WebKitGTK's own capture path cannot start a video track from webcams
+# whose best mode is MJPEG (GST_DEBUG: "gst_video_info_from_caps: no
+# format given" / "Failed to get the video resolution"): frames flow,
+# but the track never goes live and WhatsApp spins forever on "Take
+# photo". NativeCamera captures in this (UI) process with a plain
+# GStreamer pipeline, which decodes MJPEG fine, and hands JPEG frames
+# to the page through a script message handler. CAMERA_POLYFILL_JS
+# draws them on a canvas and returns canvas.captureStream() from
+# getUserMedia, so the page sees an ordinary live video track. Audio
+# (microphone) still uses WebKit's own capture.
+
+CAMERA_MAX_WIDTH = 1280
+CAMERA_MAX_HEIGHT = 720
+CAMERA_FPS = 24
+CAMERA_START_TIMEOUT_MS = 8000
+CAMERA_HANDLER = "waCam"
+
+
+class NativeCamera:
+    """One shared camera pipeline, reference-counted by page sessions.
+
+    Every page getUserMedia() video request is a session. The pipeline
+    runs while at least one session is open; each session long-polls
+    for frames newer than the last one it drew. All methods run on the
+    GTK main thread (GStreamer callbacks hop over with idle_add)."""
+
+    def __init__(self) -> None:
+        self._pipeline = None
+        self._sessions: dict[int, dict] = {}  # id -> {owner, pending: [(reply, ctx)]}
+        self._starting: list[tuple[int, object, object]] = []  # (sid, reply, ctx)
+        self._next_sid = 1
+        self._frame = ""  # latest frame, base64 JPEG
+        self._seq = 0
+        self._size = (0, 0)
+        self._label = "Camera"
+        self._has_device: bool | None = None
+        self._start_timer = 0
+
+    # -- availability -----------------------------------------------------
+
+    @staticmethod
+    def supported() -> bool:
+        if Gst is None or JavaScriptCore is None:
+            return False
+        if os.environ.get("WHATSAPP_NATIVE_CAMERA") == "0":
+            return False
+        return all(
+            Gst.ElementFactory.find(name) is not None
+            for name in ("decodebin", "videoconvert", "videoscale",
+                         "videorate", "jpegenc", "appsink")
+        )
+
+    def _find_device(self):
+        """First real camera: prefer V4L2 devices (open directly, no
+        portal), then anything else that claims Video/Source."""
+        monitor = Gst.DeviceMonitor.new()
+        monitor.add_filter("Video/Source", None)
+        try:
+            monitor.start()
+            devices = monitor.get_devices() or []
+        finally:
+            monitor.stop()
+
+        def api(dev) -> str:
+            props = dev.get_properties()
+            return (props.get_string("device.api") or "") if props else ""
+
+        devices.sort(key=lambda d: 0 if api(d) == "v4l2" else 1)
+        return devices[0] if devices else None
+
+    def has_device(self) -> bool:
+        if self._has_device is None:
+            if os.environ.get("WHATSAPP_CAMERA_SOURCE"):
+                self._has_device = True
+            else:
+                try:
+                    self._has_device = self._find_device() is not None
+                except Exception:
+                    self._has_device = False
+        return self._has_device
+
+    # -- pipeline -----------------------------------------------------------
+
+    def _make_source(self):
+        desc = os.environ.get("WHATSAPP_CAMERA_SOURCE")  # testing / override
+        if desc:
+            self._label = "Camera"
+            return Gst.parse_bin_from_description(desc, True)
+        device = self._find_device()
+        if device is None:
+            raise RuntimeError("No camera found")
+        self._label = device.get_display_name() or "Camera"
+        element = device.create_element(None)
+        if element is None:
+            raise RuntimeError("Cannot open camera")
+        return element
+
+    def _build_pipeline(self):
+        pipeline = Gst.Pipeline.new("whatsapp-camera")
+        source = self._make_source()
+        # System-memory raw or MJPEG only (no DMA-BUF caps that
+        # videoconvert cannot map); scale down to <= 720p, square
+        # pixels, aspect preserved; re-encode as JPEG for the page.
+        tail = Gst.parse_bin_from_description(
+            "capsfilter name=camin caps=\"image/jpeg;video/x-raw\" ! decodebin ! "
+            "videoconvert ! videoscale ! "
+            f"video/x-raw,width=[16,{CAMERA_MAX_WIDTH}],"
+            f"height=[16,{CAMERA_MAX_HEIGHT}],pixel-aspect-ratio=1/1 ! "
+            f"videorate max-rate={CAMERA_FPS} ! jpegenc quality=85 ! "
+            "appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false",
+            False,
+        )
+        # Ghost the capsfilter input explicitly: automatic ghosting would
+        # also pick videoconvert's sink (unlinked until decodebin adds
+        # its pad at runtime) and bypass the decoder.
+        tail.add_pad(
+            Gst.GhostPad.new("sink", tail.get_by_name("camin").get_static_pad("sink"))
+        )
+        pipeline.add(source)
+        pipeline.add(tail)
+        if not source.link(tail):
+            raise RuntimeError("Camera format not supported")
+        sink = tail.get_by_name("sink")
+        sink.connect("new-sample", self._on_new_sample)
+        bus = pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self._on_bus_error)
+        return pipeline
+
+    def _on_new_sample(self, sink):  # GStreamer streaming thread
+        sample = sink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.OK
+        buf = sample.get_buffer()
+        ok, info = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            return Gst.FlowReturn.OK
+        try:
+            data = bytes(info.data)
+        finally:
+            buf.unmap(info)
+        width = height = 0
+        caps = sample.get_caps()
+        if caps is not None and caps.get_size():
+            st = caps.get_structure(0)
+            width = st.get_value("width") or 0
+            height = st.get_value("height") or 0
+        GLib.idle_add(self._deliver, data, width, height)
+        return Gst.FlowReturn.OK
+
+    def _on_bus_error(self, _bus, message) -> None:
+        err, _dbg = message.parse_error()
+        self._fail(err.message if err else "Camera error")
+
+    def _deliver(self, data: bytes, width: int, height: int) -> bool:
+        if self._pipeline is None:
+            return False
+        self._frame = base64.b64encode(data).decode("ascii")
+        self._seq += 1
+        if width and height:
+            self._size = (width, height)
+        if self._starting:
+            self._clear_start_timer()
+            for sid, reply, ctx in self._starting:
+                if sid in self._sessions:
+                    self._reply(reply, ctx, json.dumps(self._start_info(sid)))
+            self._starting = []
+        frame = f"{self._seq}:{self._frame}"
+        for session in self._sessions.values():
+            pending, session["pending"] = session["pending"], []
+            for reply, ctx in pending:
+                self._reply(reply, ctx, frame)
+        return False
+
+    def _start_info(self, sid: int) -> dict:
+        return {
+            "ok": True,
+            "session": sid,
+            "width": self._size[0],
+            "height": self._size[1],
+            "fps": CAMERA_FPS,
+            "label": self._label,
+        }
+
+    def _teardown(self) -> None:
+        self._clear_start_timer()
+        if self._pipeline is not None:
+            pipeline, self._pipeline = self._pipeline, None
+            try:
+                pipeline.get_bus().remove_signal_watch()
+            except Exception:
+                pass
+            pipeline.set_state(Gst.State.NULL)
+        self._frame = ""
+        self._seq = 0
+
+    def _fail(self, message: str) -> None:
+        """Pipeline died: fail pending starts, end every session."""
+        error = json.dumps({"ok": False, "error": message})
+        for _sid, reply, ctx in self._starting:
+            self._reply(reply, ctx, error)
+        self._starting = []
+        for session in self._sessions.values():
+            for reply, ctx in session["pending"]:
+                self._reply(reply, ctx, "")
+        self._sessions.clear()
+        self._teardown()
+        self._has_device = None  # re-probe next time (unplugged?)
+
+    def _clear_start_timer(self) -> None:
+        if self._start_timer:
+            GLib.source_remove(self._start_timer)
+            self._start_timer = 0
+
+    def _on_start_timeout(self) -> bool:
+        self._start_timer = 0
+        if self._starting:
+            self._fail("Camera did not start")
+        return False
+
+    @staticmethod
+    def _reply(reply, ctx, text: str) -> None:
+        try:
+            reply.return_value(JavaScriptCore.Value.new_string(ctx, text))
+        except Exception:
+            pass
+
+    # -- page-facing operations ------------------------------------------
+
+    def start(self, owner, reply, ctx) -> None:
+        sid = self._next_sid
+        self._next_sid += 1
+        self._sessions[sid] = {"owner": owner, "pending": []}
+        if self._pipeline is None:
+            try:
+                self._pipeline = self._build_pipeline()
+                if self._pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+                    raise RuntimeError("Could not start video source")
+            except Exception as exc:  # noqa: BLE001
+                self._sessions.pop(sid, None)
+                self._teardown()
+                self._has_device = None
+                self._reply(reply, ctx, json.dumps({"ok": False, "error": str(exc)}))
+                return
+        if self._seq > 0:
+            self._reply(reply, ctx, json.dumps(self._start_info(sid)))
+            return
+        self._starting.append((sid, reply, ctx))
+        if not self._start_timer:
+            self._start_timer = GLib.timeout_add(
+                CAMERA_START_TIMEOUT_MS, self._on_start_timeout
+            )
+
+    def frame(self, sid: int, last_seq: int, reply, ctx) -> None:
+        session = self._sessions.get(sid)
+        if session is None:
+            self._reply(reply, ctx, "")  # ended
+        elif self._seq > last_seq and self._frame:
+            self._reply(reply, ctx, f"{self._seq}:{self._frame}")
+        else:
+            session["pending"].append((reply, ctx))
+
+    def stop(self, sid: int) -> None:
+        session = self._sessions.pop(sid, None)
+        if session is not None:
+            for reply, ctx in session["pending"]:
+                self._reply(reply, ctx, "")
+        self._starting = [s for s in self._starting if s[0] != sid]
+        if not self._sessions:
+            self._teardown()
+
+    def stop_owner(self, owner) -> None:
+        """End every session of one page (reload, navigation, closed view)."""
+        for sid in [s for s, v in self._sessions.items() if v["owner"] is owner]:
+            self.stop(sid)
+
+
+_native_camera: NativeCamera | None = None
+
+
+def native_camera() -> NativeCamera:
+    global _native_camera
+    if _native_camera is None:
+        _native_camera = NativeCamera()
+    return _native_camera
+
+
+# Main-world user script (top frame, document start). Replaces video
+# capture in getUserMedia with frames from NativeCamera; audio-only
+# requests and machines without a camera keep WebKit's own path.
+CAMERA_POLYFILL_JS = r"""
+(function(){try{
+var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.%(handler)s;
+var md=navigator.mediaDevices;
+if(!h||!md||!md.getUserMedia)return;
+var origGUM=md.getUserMedia.bind(md);
+var origEnum=md.enumerateDevices?md.enumerateDevices.bind(md):null;
+var avail=null;
+function probe(){
+  if(avail===null)avail=h.postMessage({op:'probe'}).then(function(r){
+    return !!JSON.parse(r||'{}').available;}).catch(function(){return false;});
+  return avail;
+}
+function domErr(name,msg){try{return new DOMException(msg,name);}catch(e){var x=new Error(msg);x.name=name;return x;}}
+function cameraTrack(){
+  return h.postMessage({op:'start'}).then(function(r){
+    var info=JSON.parse(r||'{}');
+    if(!info.ok){avail=null;throw domErr(info.denied?'NotAllowedError':'NotReadableError',info.error||'Could not start video source');}
+    var sid=info.session,fps=info.fps||24,seq=0,live=true;
+    var c=document.createElement('canvas');
+    c.width=info.width||640;c.height=info.height||480;
+    var g=c.getContext('2d');
+    var t=c.captureStream(fps).getVideoTracks()[0];
+    var nativeStop=t.stop.bind(t);
+    function end(){if(!live)return;live=false;h.postMessage({op:'stop',session:sid}).catch(function(){});}
+    t.stop=function(){end();nativeStop();};
+    t.addEventListener('ended',end);
+    var nativeSettings=t.getSettings?t.getSettings.bind(t):function(){return {};};
+    t.getSettings=function(){var s=nativeSettings()||{};s.width=c.width;s.height=c.height;
+      s.frameRate=fps;s.deviceId='whatsapp-native-camera';s.facingMode='user';return s;};
+    t.getCapabilities=function(){return {width:{min:1,max:c.width},height:{min:1,max:c.height},
+      frameRate:{min:1,max:fps},deviceId:'whatsapp-native-camera',facingMode:['user']};};
+    t.applyConstraints=function(){return Promise.resolve();};
+    try{Object.defineProperty(t,'label',{configurable:true,get:function(){return info.label||'Camera';}});}catch(e){}
+    function draw(b64){return new Promise(function(res){var im=new Image();
+      im.onload=function(){if(c.width!==im.naturalWidth||c.height!==im.naturalHeight){
+        c.width=im.naturalWidth;c.height=im.naturalHeight;}g.drawImage(im,0,0);res();};
+      im.onerror=function(){res();};im.src='data:image/jpeg;base64,'+b64;});}
+    function next(){
+      if(!live)return Promise.resolve(false);
+      return h.postMessage({op:'frame',session:sid,seq:seq}).then(function(r){
+        if(!r){if(live){live=false;nativeStop();try{t.dispatchEvent(new Event('ended'));}catch(e){}}return false;}
+        var i=r.indexOf(':');seq=+r.slice(0,i);return draw(r.slice(i+1)).then(function(){return true;});
+      });
+    }
+    function pump(){next().then(function(more){if(more)pump();},function(){if(live)setTimeout(pump,250);});}
+    // Resolve only once the first frame is on the canvas, so the track
+    // is live (and has real dimensions) when the page gets it.
+    return next().then(function(){pump();return t;});
+  });
+}
+md.getUserMedia=function(c){
+  c=c||{};
+  if(!c.video)return origGUM(c);
+  return probe().then(function(ok){
+    if(!ok)return origGUM(c);
+    var audio=c.audio?origGUM({audio:c.audio}):Promise.resolve(null);
+    return audio.then(function(as){
+      return cameraTrack().then(function(t){
+        var tracks=as?as.getAudioTracks():[];tracks.push(t);return new MediaStream(tracks);
+      },function(e){if(as)as.getTracks().forEach(function(x){x.stop();});throw e;});
+    });
+  });
+};
+if(origEnum)md.enumerateDevices=function(){
+  return Promise.all([origEnum(),probe()]).then(function(r){
+    var list=Array.prototype.slice.call(r[0]);
+    if(r[1]&&!list.some(function(d){return d.kind==='videoinput';}))
+      list.push({deviceId:'whatsapp-native-camera',groupId:'whatsapp-native-camera',
+        kind:'videoinput',label:'Camera',toJSON:function(){return {deviceId:this.deviceId,
+        groupId:this.groupId,kind:this.kind,label:this.label};}});
+    return list;
+  });
+};
+}catch(e){}})();
+""" % {"handler": CAMERA_HANDLER}
+
+
 class AccountView(Gtk.Box):
     """One account's WebView pane. Lives either as a page in the main
     window's stack or inside a detached standalone window; all
@@ -285,6 +669,12 @@ class AccountView(Gtk.Box):
             pass
         settings = self._webview.get_settings()
         settings.set_enable_media_stream(True)          # camera / mic for calls
+        # RTCPeerConnection is off by default in WebKitGTK; WhatsApp
+        # voice/video calls need it.
+        try:
+            settings.set_enable_webrtc(True)
+        except Exception:
+            pass
         # Software compositing: with hardware acceleration the GL/DMA-BUF
         # presentation path can hang video frames indefinitely in
         # WebKitGTK (camera light on, WhatsApp stuck on its loading
@@ -330,25 +720,24 @@ class AccountView(Gtk.Box):
         # Like Epiphany web apps: leave can-open-windows-automatically
         # at its default (off) so page popups never trigger our create
         # handler mid-load.
-        # Workaround for WebKitGTK MJPG caps handling (GST_DEBUG shows
-        # "Failed to get the video resolution" and the WA camera then
-        # hangs on its spinner while frames flow): simplify WA's
-        # getUserMedia video constraints to plain `true` so the capture
-        # backend negotiates its default format instead of the MJPG
-        # caps whose missing format field breaks track startup.
-        if self._app.store.settings.get("perm_camera", True):
+        # In-app camera: WebKitGTK's capture cannot start MJPEG webcams
+        # (see NativeCamera), so video frames come from our own
+        # GStreamer pipeline through the waCam message handler.
+        if NativeCamera.supported():
             try:
-                gum_script = WebKit.UserScript.new(
-                    "(function(){try{var md=navigator.mediaDevices;"
-                    "if(md&&md.getUserMedia){var orig=md.getUserMedia.bind(md);"
-                    "md.getUserMedia=function(c){try{"
-                    "if(c&&c.video&&typeof c.video==='object')"
-                    "c=Object.assign({},c,{video:true})}catch(e){}"
-                    "return orig(c)}}}catch(e){}})()",
-                    WebKit.UserContentInjectedFrames.ALL_FRAMES,
-                    WebKit.UserScriptInjectionTime.START,
-                )
-                self._webview.get_user_content_manager().add_script(gum_script)
+                ucm = self._webview.get_user_content_manager()
+                if ucm.register_script_message_handler_with_reply(CAMERA_HANDLER, None):
+                    ucm.connect(
+                        f"script-message-with-reply-received::{CAMERA_HANDLER}",
+                        self._on_camera_message,
+                    )
+                    ucm.add_script(
+                        WebKit.UserScript.new(
+                            CAMERA_POLYFILL_JS,
+                            WebKit.UserContentInjectedFrames.TOP_FRAME,
+                            WebKit.UserScriptInjectionTime.START,
+                        )
+                    )
             except Exception:
                 pass
         debug = (
@@ -358,6 +747,7 @@ class AccountView(Gtk.Box):
         settings.set_property("enable-developer-extras", debug)
 
         self._webview.connect("permission-request", self._on_permission_request)
+        self._webview.connect("web-process-terminated", self._release_camera)
         self._webview.connect("decide-policy", self._on_decide_policy)
         self._webview.connect("create", self._on_create)
         # WebKitGTK 6 emits download-started on the NetworkSession, not the view.
@@ -713,8 +1103,59 @@ class AccountView(Gtk.Box):
         else:
             self._progress.set_visible(False)
 
+    def _on_camera_message(self, _manager, value, reply) -> bool:
+        """waCam handler: probe/start/frame/stop for CAMERA_POLYFILL_JS.
+        Every message is answered exactly once (possibly later, for
+        long-polled frames)."""
+        ctx = value.get_context()
+        try:
+            msg = json.loads(value.to_json(0) or "{}")
+        except Exception:
+            msg = {}
+        if not isinstance(msg, dict):
+            msg = {}
+        op = msg.get("op")
+        page_host = urlparse(self._webview.get_uri() or "").hostname or ""
+        allowed = (
+            page_host == "whatsapp.com" or page_host.endswith(".whatsapp.com")
+        ) and self._app.store.settings.get("perm_camera", True)
+        cam = native_camera()
+
+        def answer(text: str) -> None:
+            NativeCamera._reply(reply, ctx, text)
+
+        def as_int(key: str) -> int:
+            try:
+                return int(msg.get(key) or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        if op == "probe":
+            # A blocked camera still "exists": start() then reports
+            # NotAllowedError instead of silently using WebKit's path.
+            answer(json.dumps({"available": cam.has_device()}))
+        elif op == "start":
+            if not allowed:
+                answer(json.dumps({"ok": False, "denied": True,
+                                   "error": "Camera access is turned off"}))
+            else:
+                cam.start(self, reply, ctx)
+        elif op == "frame":
+            cam.frame(as_int("session"), as_int("seq"), reply, ctx)
+        elif op == "stop":
+            cam.stop(as_int("session"))
+            answer("ok")
+        else:
+            answer("")
+        return True
+
+    def _release_camera(self, *_args) -> None:
+        if _native_camera is not None:
+            _native_camera.stop_owner(self)
+
     def _on_load_changed(self, _view, event) -> None:
         if event == WebKit.LoadEvent.STARTED:
+            self._release_camera()  # page is going away: end its capture
             # A new load began: cancel any pending reveal so back-to-back
             # loads coalesce behind the scenes and reveal only once.
             if self._reveal_source is not None:
@@ -2303,9 +2744,10 @@ class WhatsAppApp(Adw.Application):
 
     def open_in_chrome(self, account: dict, parent=None) -> None:
         """Open this account in the system Chrome/Chromium in app mode
-        with a dedicated per-account profile directory. Chrome's engine
-        handles this machine's MJPG camera (and persistence) correctly,
-        unlike WebKitGTK — see Manage accounts' Chrome button."""
+        with a dedicated per-account profile directory. For WhatsApp
+        calls: distro WebKitGTK builds (e.g. Fedora's) ship without
+        WebRTC, so calls cannot run in-app. The camera itself works
+        in-app via NativeCamera."""
         exe = self._chromium_binary()
         if exe is None:
             dialog = Adw.AlertDialog(
@@ -2395,6 +2837,7 @@ class WhatsAppApp(Adw.Application):
         """Remove an account's view from whichever window hosts it and
         unregister it (the WebView is destroyed with the widget)."""
         account_id = view._account_id
+        view._release_camera()
         detached = self._detached.pop(account_id, None)
         if detached is not None:
             detached._save_window_state()
@@ -2829,7 +3272,7 @@ class WhatsAppApp(Adw.Application):
                 row_box.append(detach_btn)
                 chrome_btn = Gtk.Button(
                     icon_name="web-browser-symbolic",
-                    tooltip_text="Open in Chrome (working camera)",
+                    tooltip_text="Open in Chrome (for voice/video calls)",
                 )
                 chrome_btn.add_css_class("flat")
                 chrome_btn.set_valign(Gtk.Align.CENTER)

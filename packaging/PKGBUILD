@@ -6,7 +6,7 @@ pkgdesc="Native WhatsApp client for Linux (GTK 4 + WebKitGTK 6), unofficial"
 arch=('any')
 url="https://github.com/bintangazhar/whatsapp-client-linux"
 license=('MIT')
-depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'webkit2gtk-6.0' 'adwaita-icon-theme')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'webkit2gtk-6.0' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'adwaita-icon-theme')
 makedepends=('git')
 source=("git+https://github.com/bintangazhar/whatsapp-client-linux.git#tag=v$pkgver")
 sha256sums=('SKIP')

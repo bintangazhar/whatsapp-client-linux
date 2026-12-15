@@ -69,8 +69,14 @@ instead of bundling a second browser.
 - **Native desktop experience**: libadwaita styling, follows the system
   dark/light preference, dock entry with the official WhatsApp glyph icon,
   unread badge in the header bar and window title (`WhatsApp (3)`).
-- **Calls and media**: camera/microphone permissions are wired up for WhatsApp
-  voice/video calls; web notifications are pre-approved for `web.whatsapp.com`.
+- **Camera**: works in-app, including webcams that only reach their best
+  resolution as MJPEG (which WebKitGTK's own capture cannot start). The app
+  captures with GStreamer itself and hands frames to WhatsApp Web, so *Take
+  photo* and video messages work without leaving the app.
+- **Calls**: WhatsApp voice/video calls need WebRTC, which distribution
+  WebKitGTK builds (e.g. Fedora's) ship disabled. For calls, use the browser
+  button in *Manage accounts…* to open that account in Chrome/Chromium with its
+  own profile. Web notifications are pre-approved for `web.whatsapp.com`.
 - **Downloads** go to `~/Downloads` with a confirmation toast; external links
   open in your system browser (`mailto:`/`tel:` handled too).
 - **Small packages**: single-file Python/PyGObject program; no Electron, no bundled
@@ -81,9 +87,9 @@ instead of bundling a second browser.
 
 | Distribution | Recommended install | Runtime dependencies |
 | --- | --- | --- |
-| Fedora 45 Workstation | RPM (Option A) | `python3`, `python3-gobject`, `gtk4`, `libadwaita`, `webkitgtk6.0` (preinstalled) |
-| Ubuntu 24.10+ / Debian 13+ | DEB (Option B) | `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `gir1.2-webkit2-6.0` (pulled in automatically by the package) |
-| Arch Linux / CachyOS / derivatives | PKGBUILD (Option E) | `python`, `python-gobject`, `gtk4`, `libadwaita`, `webkit2gtk-6.0` (pulled in by makepkg) |
+| Fedora 45 Workstation | RPM (Option A) | `python3`, `python3-gobject`, `gtk4`, `libadwaita`, `webkitgtk6.0`, `gstreamer1-plugins-good` (preinstalled) |
+| Ubuntu 24.10+ / Debian 13+ | DEB (Option B) | `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `gir1.2-webkit2-6.0`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-plugins-good` (pulled in automatically by the package) |
+| Arch Linux / CachyOS / derivatives | PKGBUILD (Option E) | `python`, `python-gobject`, `gtk4`, `libadwaita`, `webkit2gtk-6.0`, `gst-plugins-good` (pulled in by makepkg) |
 | Any other distro | AppImage (Option C) or Flatpak (Option D) | Bundled by the package; host needs a modern glibc and GTK/WebKit helper processes for the AppImage |
 | GNOME tray icons | n/a | The [AppIndicator Support](https://extensions.gnome.org/extension/615/appindicator-support/) shell extension on GNOME (Fedora: `sudo dnf install gnome-shell-extension-appindicator`); KDE/Xfce/etc. show the tray natively |
 
@@ -320,7 +326,8 @@ Short version: **as safe as WhatsApp Web in a browser on this machine.**
 | Problem | Fix |
 | --- | --- |
 | Stuck on QR / keeps logging out | `whatsapp --clear-data`, relaunch, re-scan |
-| No call audio/camera | Allow mic/camera when prompted; retry the call |
+| Camera not found / black | Check *Manage accounts…* → camera permission is on and no other app holds the webcam; `WHATSAPP_NATIVE_CAMERA=0 whatsapp` falls back to WebKit's own capture for comparison |
+| Voice/video call does not start | WebRTC is disabled in distro WebKitGTK builds: open the account in Chrome from *Manage accounts…* |
 | Page looks broken after an update | Menu → *Hard reload (bypass cache)* |
 | No tray icon on GNOME | Install the [AppIndicator Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension (Extension Manager, website, or `sudo dnf install gnome-shell-extension-appindicator` on Fedora), log out/in, then restart the app |
 | Closed the window and “lost” the app | It closed to the tray: click the tray icon, or relaunch from your app grid |

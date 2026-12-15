@@ -53,7 +53,7 @@ Version: $VERSION
 Section: net
 Priority: optional
 Architecture: $ARCH
-Depends: python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, gir1.2-webkit2-6.0, libadwaita-1-0, adwaita-icon-theme
+Depends: python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, gir1.2-webkit2-6.0, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, libadwaita-1-0, adwaita-icon-theme
 Maintainer: Bintang Azhar <bintangazhar444@gmail.com>
 Homepage: https://github.com/bintangazhar/whatsapp-client-linux
 Installed-Size: $SIZE_KB

@@ -12,6 +12,9 @@ Requires:       python3-gobject
 Requires:       gtk4
 Requires:       libadwaita
 Requires:       webkitgtk6.0
+Requires:       gstreamer1
+Requires:       gstreamer1-plugins-base
+Requires:       gstreamer1-plugins-good
 Requires:       adwaita-icon-theme
 
 # No compilation needed: the app is a PyGObject program using system libraries.
