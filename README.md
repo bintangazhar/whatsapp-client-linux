@@ -20,8 +20,12 @@ for the graphical account chooser. No external Rust crates are required.
 The development script runs Cargo. For a standalone optimized launcher run
 `cargo build --release --locked` and start `./target/release/whatsapp`.
 Run `./install-local.sh` to replace the per-user launcher and desktop entry
-under `~/.local`. The desktop shortcut opens the default account. Right-click
-the shortcut to choose or add another account.
+under `~/.local`. With the [GTK dependencies](legacy/README.md) installed, the per-user
+desktop shortcut and `whatsapp` command open the original GTK window. Use
+**☰ → Manage accounts** to add an account. The header switcher appears
+when there are multiple accounts. Right-click the shortcut for Chrome calls.
+The `whatsapp-chrome` CLI and standalone Rust packages continue to open Chromium.
+GTK and Chrome keep separate logins.
 
 ## Login and calls
 
