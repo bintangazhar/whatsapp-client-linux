@@ -9,7 +9,6 @@ const ITEMS: &[(&str, &[&str])] = &[
     ("Zoom out", &["<Control>minus"]),
     ("Reset zoom", &["<Control>0"]),
     ("Full screen (F11)", &["F11"]),
-    ("Open in system browser", &[]),
     (
         "Borderless mode (hide header & border)",
         &["<Control><Shift>b"],
@@ -81,7 +80,6 @@ pub fn run(action: &str) {
                 u.window.fullscreen()
             }
         }
-        "Open in system browser" => handlers::external("https://web.whatsapp.com/", 1),
         "Borderless mode (hide header & border)" => {
             let on = u.header.is_visible();
             u.header.set_visible(!on);
@@ -147,6 +145,6 @@ pub fn quit() {
 }
 #[test]
 fn legacy_menu() {
-    assert_eq!(ITEMS.len(), 16);
+    assert_eq!(ITEMS.len(), 15);
     assert_eq!(ITEMS.last().unwrap().0, "Quit WhatsApp");
 }
