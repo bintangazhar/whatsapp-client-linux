@@ -271,6 +271,8 @@ pub fn dialog(privacy: bool) {
         toggle(&g, "Show unread badge in title bar", "", "title_badge");
         toggle(&g,"Release inactive accounts","When switching, close the previous account. Calls and notifications for it stop until reopened.","economy");
         let g = group("Accounts");
+        let account_list = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        g.add(&account_list);
         for name in ui(|u| u.names()) {
             let row = adw::ActionRow::builder()
                 .title(ui(|u| u.display(&name)))
@@ -309,7 +311,7 @@ pub fn dialog(privacy: bool) {
                 });
                 row.add_suffix(&button)
             }
-            g.add(&row);
+            account_list.append(&row);
         }
         let add = gtk::Button::with_label("Add account…");
         let weak = win.downgrade();
@@ -319,7 +321,7 @@ pub fn dialog(privacy: bool) {
             }
             add_account()
         });
-        g.add(&add);
+        account_list.append(&add);
     }
     win.present()
 }
