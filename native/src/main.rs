@@ -279,28 +279,37 @@ fn add_account() {
     dialog.present();
 }
 fn add_row(name: &str) {
-    let row = gtk::Button::with_label(&ui(|u| {
-        let n = u.unread(name);
-        let label = if u.current().as_deref() == Some(name) {
-            format!("✓   {}", u.display(name))
+    let current = ui(|u| u.current().as_deref() == Some(name));
+    let count = ui(|u| u.unread(name));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let label = gtk::Label::new(Some(&ui(|u| {
+        let text = u.display(name);
+        if count > 0 {
+            format!("{text} ({count})")
         } else {
-            u.display(name)
-        };
-        if n > 0 {
-            format!("{label} ({n})")
-        } else {
-            label
+            text
         }
-    }));
-    row.add_css_class("flat");
-    let name = name.to_owned();
-    row.connect_clicked(move |_| open(&name));
-    ui(|u| u.list.append(&row));
+    })));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    row.append(&label);
+    let check = gtk::Image::from_icon_name("object-select-symbolic");
+    check.set_pixel_size(16);
+    check.set_opacity(if current { 1.0 } else { 0.0 });
+    row.append(&check);
+    let button = gtk::Button::new();
+    button.set_child(Some(&row));
+    button.add_css_class("flat");
+    button.set_hexpand(true);
+    let account = name.to_owned();
+    button.connect_clicked(move |_| open(&account));
+    ui(|u| u.list.append(&button));
 }
 fn popup(btn: &gtk::MenuButton) -> gtk::Box {
     let pop = gtk::Popover::new();
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    list.set_width_request(240);
+    list.set_width_request(200);
     pop.set_child(Some(&list));
     btn.set_popover(Some(&pop));
     list
