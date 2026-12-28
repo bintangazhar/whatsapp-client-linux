@@ -9,6 +9,7 @@ Terminal=false
 Categories=Network;Chat;InstantMessaging;
 Keywords=whatsapp;chat;messaging;meta;
 StartupNotify=true
+StartupWMClass=com.whatsapp
 Actions=Accounts;
 
 [Desktop Action Accounts]

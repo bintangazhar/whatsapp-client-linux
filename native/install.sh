@@ -10,6 +10,18 @@ install -d "$dest/locales"
 for file in "$src"/*; do
     [[ -f "$file" ]] || continue
     case "${file##*/}" in
+        libcef.so)
+            # Keep dynamic exports and all runtime resources. Strip only the installed copy.
+            if command -v strip >/dev/null; then
+                tmp=$(mktemp "$dest/.libcef.XXXXXXXX")
+                trap 'rm -f "$tmp"' EXIT
+                strip --strip-unneeded -o "$tmp" "$file"
+                chmod 644 "$tmp"
+                mv -f "$tmp" "$dest/libcef.so"
+                trap - EXIT
+            else
+                install -m644 "$file" "$dest/"
+            fi ;;
         *.so|*.so.*|*.pak|*.bin|*.json|*.dat|*.txt|LICENSE*) install -m644 "$file" "$dest/" ;;
         chrome-sandbox|chrome_sandbox) install -m755 "$file" "$dest/" ;;
     esac

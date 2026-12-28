@@ -11,6 +11,10 @@ mod handlers;
 mod input;
 mod smoke;
 
+// Wayland matches the application ID to the desktop filename without its suffix.
+const APP_ID: &str = "com.whatsapp";
+const ICON: &str = "com.whatsapp.desktop";
+
 struct Ui {
     window: adw::Window,
     picture: gtk::Picture,
@@ -260,13 +264,14 @@ fn popup(btn: &gtk::MenuButton) -> gtk::Box {
     btn.set_popover(Some(&pop));
     list
 }
-fn build(root: PathBuf) {
+fn build(root: PathBuf, app: &adw::Application) {
     let window = adw::Window::builder()
+        .application(app)
         .title("WhatsApp")
         .default_width(1240)
         .default_height(820)
         .build();
-    window.set_icon_name(Some("com.whatsapp.desktop"));
+    window.set_icon_name(Some(ICON));
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&gtk::Label::new(None)));
     let picker = gtk::MenuButton::builder()
@@ -274,7 +279,7 @@ fn build(root: PathBuf) {
         .build();
     picker.add_css_class("flat");
     let title = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let icon = gtk::Image::from_icon_name("com.whatsapp.desktop");
+    let icon = gtk::Image::from_icon_name(ICON);
     icon.set_pixel_size(22);
     let label = gtk::Label::new(Some("WhatsApp"));
     label.add_css_class("title-4");
@@ -473,8 +478,17 @@ fn main() {
     {
         return;
     }
+    glib::set_prgname(Some(APP_ID));
+    glib::set_application_name("WhatsApp");
     adw::init().unwrap();
-    build(root.clone());
+    gtk::Window::set_default_icon_name(ICON);
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gtk::gio::Cancellable::NONE)
+        .expect("Register WhatsApp");
+    build(root.clone(), &app);
     let timer = glib::timeout_add_local(Duration::from_millis(10), || {
         do_message_loop_work();
         ui(|u| {
