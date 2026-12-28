@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Restored the desktop menu, shortcuts, tray, privacy settings, detached accounts and optional memory saving.
+
 - Local Rust desktop build with a single libadwaita header and embedded Chromium profiles.
 
 ### Changed

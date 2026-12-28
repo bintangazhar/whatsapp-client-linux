@@ -6,9 +6,9 @@ pub fn verify() {
     let start = std::time::Instant::now();
     let mut since = start;
     glib::timeout_add_local(Duration::from_millis(250), move || {
-        if start.elapsed().as_secs() > 30 {
+        if start.elapsed().as_secs() > 43 {
             eprintln!("Smoke test timeout at phase {phase}");
-            ui(|u| u.window.close());
+            menu::quit();
             return glib::ControlFlow::Break;
         }
         if since.elapsed().as_millis() < 800 {
@@ -31,14 +31,68 @@ pub fn verify() {
             1 => open("Test"),
             2 => open("default"),
             3 => {
-                if ui(|u| u.views.borrow().len() == 2 && u.label.text() == "WhatsApp") {
-                    eprintln!("PASS: painted both views, restored default, single GTK window");
+                if tray::can_hide() {
+                    ui(|u| u.window.close());
+                    assert!(ui(
+                        |u| !u.window.is_visible() && u.picture.paintable().is_none()
+                    ));
+                    eprintln!("PASS: tray hide released the frame");
+                    tray::present();
                 }
-                ui(|u| u.window.close());
+            }
+            4 => {
+                assert!(ui(
+                    |u| u.views.borrow().len() == 2 && u.label.text() == "WhatsApp"
+                ));
+                eprintln!("PASS: painted both views, restored default, single GTK window");
+                detached::show("Test");
+            }
+            5 => {
+                let win = ui(|u| {
+                    u.detached
+                        .borrow()
+                        .values()
+                        .next()
+                        .map(|v| v.window.clone())
+                })
+                .unwrap();
+                win.close();
+            }
+            6 => {
+                assert!(ui(
+                    |u| u.detached.borrow().is_empty() && u.current().as_deref() == Some("Test")
+                ));
+                eprintln!("PASS: detached and rejoined account");
+                menu::run("Manage accounts…");
+            }
+            7 => {
+                for win in gtk::Window::list_toplevels() {
+                    if let Some(dialog) = win.downcast_ref::<adw::PreferencesWindow>() {
+                        dialog.close()
+                    }
+                }
+                menu::run("Privacy permissions");
+            }
+            8 => {
+                for win in gtk::Window::list_toplevels() {
+                    if let Some(dialog) = win.downcast_ref::<adw::PreferencesWindow>() {
+                        dialog.close()
+                    }
+                }
+                ui(|u| u.prefs.set_boolean("settings", "economy", true));
+                open("default");
+            }
+            9 => {
+                if ui(|u| u.views.borrow().len() != 1) {
+                    return glib::ControlFlow::Continue;
+                }
+                eprintln!("PASS: released inactive account");
+                menu::quit();
                 return glib::ControlFlow::Break;
             }
             _ => unreachable!(),
         }
+
         phase += 1;
         since = std::time::Instant::now();
         glib::ControlFlow::Continue

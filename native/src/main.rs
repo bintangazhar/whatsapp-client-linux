@@ -7,18 +7,30 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
+mod detached;
 mod handlers;
 mod input;
+mod menu;
+mod settings;
 mod smoke;
+mod tray;
 
 // Wayland matches the application ID to the desktop filename without its suffix.
 const APP_ID: &str = "com.whatsapp";
 const ICON: &str = "com.whatsapp.desktop";
 
 struct Ui {
+    prefs: glib::KeyFile,
+    tray: RefCell<Option<tray::Tray>>,
+    header: adw::HeaderBar,
+    delete: RefCell<Option<(String, bool)>>,
+    detached: RefCell<BTreeMap<usize, detached::View>>,
+    detach_next: Cell<bool>,
+    next_id: Cell<usize>,
     window: adw::Window,
     picture: gtk::Picture,
     label: gtk::Label,
+    progress: gtk::ProgressBar,
     badge: gtk::Label,
     loaded: RefCell<std::collections::BTreeSet<usize>>,
     counts: RefCell<BTreeMap<usize, u32>>,
@@ -40,7 +52,8 @@ impl Ui {
             .get(&self.active.get())
             .copied()
             .unwrap_or_default();
-        self.badge.set_visible(count > 0);
+        self.badge
+            .set_visible(count > 0 && self.enabled("title_badge"));
         self.badge.set_label(&format!("({count})"));
     }
 }
@@ -66,19 +79,21 @@ wrap_render_handler! {
     impl RenderHandler {
         fn view_rect(&self,_b:Option<&mut Browser>,rect:Option<&mut Rect>){
             if let Some(rect)=rect {
-                let (width,height)=ui(|u|u.size.get());
+                let (width,height)=ui(|u|u.detached.borrow().get(&self.id).map_or_else(||u.size.get(),|v|v.size.get()));
                 *rect=Rect{x:0,y:0,width,height};
             }
         }
         fn on_paint(&self,_b:Option<&mut Browser>,kind:PaintElementType,_dirty:Option<&[Rect]>,buffer:*const u8,width:i32,height:i32){
             if buffer.is_null()||width<=0||height<=0||kind!=PaintElementType::VIEW{return}
             ui(|u|{
-                if u.active.get()!=self.id || u.closing.get(){return}
+                if u.closing.get(){return}
+                let picture=u.detached.borrow().get(&self.id).map(|v|v.picture.clone()).or_else(||(u.active.get()==self.id).then(||u.picture.clone()));
+                let Some(picture)=picture.filter(|p|p.is_mapped()) else{return};
                 let stride=width as usize*4;
                 // CEF's BGRA frame is valid only for the duration of on_paint.
                 let pixels=unsafe{std::slice::from_raw_parts(buffer,stride*height as usize)};
                 let texture=gdk::MemoryTexture::new(width,height,gdk::MemoryFormat::B8g8r8a8Premultiplied,&glib::Bytes::from(pixels),stride);
-                u.picture.set_paintable(Some(&texture));
+                picture.set_paintable(Some(&texture));
             })
         }
     }
@@ -90,7 +105,7 @@ wrap_life_span_handler! {
             if let Some(b)=b{ui(|u|{
                 u.pending.set(false);
                 u.views.borrow_mut().insert(self.id,(self.name.clone(),b.clone()));
-                if u.closing.get(){if let Some(h)=b.host(){h.close_browser(1)}}else{open(&self.name)}
+                if u.closing.get(){if let Some(h)=b.host(){h.close_browser(1)}}else if u.detach_next.replace(false){detached::show(&self.name)}else{open(&self.name)}
             })}
         }
         fn on_before_popup(&self,_b:Option<&mut Browser>,_frame:Option<&mut Frame>,_popup:i32,url:Option<&CefString>,_name:Option<&CefString>,_disposition:WindowOpenDisposition,gesture:i32,_features:Option<&PopupFeatures>,_info:Option<&mut WindowInfo>,_client:Option<&mut Option<Client>>,_settings:Option<&mut BrowserSettings>,_extra:Option<&mut Option<DictionaryValue>>,_access:Option<&mut i32>)->i32{
@@ -99,7 +114,7 @@ wrap_life_span_handler! {
         }
         fn on_before_close(&self,_b:Option<&mut Browser>){
             ui(|u|{
-                u.views.borrow_mut().remove(&self.id);
+                u.views.borrow_mut().remove(&self.id);if !u.closing.get(){glib::idle_add_local_once(settings::refresh);}u.counts.borrow_mut().remove(&self.id);u.loaded.borrow_mut().remove(&self.id);
                 if !u.pending.get() && u.views.borrow().is_empty(){u.loop_.quit()}
             });
         }
@@ -108,6 +123,7 @@ wrap_life_span_handler! {
 wrap_client! {
     struct WebClient {id:usize,name:String}
     impl Client {
+        fn download_handler(&self)->Option<DownloadHandler>{Some(handlers::Downloads::new())}
         fn load_handler(&self)->Option<LoadHandler>{Some(handlers::PageStatus::new(self.id))}
         fn request_handler(&self)->Option<RequestHandler>{Some(handlers::Navigation::new())}
         fn permission_handler(&self)->Option<PermissionHandler>{Some(handlers::Media::new(self.id))}
@@ -123,14 +139,21 @@ fn open(name: &str) {
     }
     ui(|u| {
         u.picker.popdown();
+        if detached::is_detached(name) {
+            detached::show(name);
+            return;
+        }
         let existing = u
             .views
             .borrow()
             .iter()
             .find(|(_, v)| v.0 == name)
             .map(|(id, _)| *id);
-        let id = existing
-            .unwrap_or_else(|| u.views.borrow().keys().next_back().copied().unwrap_or(0) + 1);
+        let id = existing.unwrap_or_else(|| {
+            let next = u.next_id.get();
+            u.next_id.set(next + 1);
+            next
+        });
         if u.active.get() == id {
             return;
         }
@@ -163,21 +186,27 @@ fn open(name: &str) {
             );
             if started == 0 {
                 u.pending.set(false);
+                u.detach_next.set(false);
                 eprintln!("Could not start CEF view");
             }
             return;
         }
         if let Some(h) = host() {
             h.set_focus(0);
-            h.was_hidden(1)
+            h.was_hidden(1);
+            if u.enabled("economy") {
+                h.close_browser(1)
+            }
         }
         u.picture.set_paintable(gdk::Paintable::NONE);
+        u.progress.set_visible(false);
         u.active.set(id);
         u.update_badge();
-        u.label
-            .set_label(if name == "default" { "WhatsApp" } else { name });
+        u.label.set_label(&u.display(name));
+        u.prefs.set_string("window", "last", name);
+        u.save();
         if let Some(h) = host() {
-            h.was_hidden(0);
+            h.was_hidden(i32::from(!u.picture.is_mapped()));
             h.was_resized();
             h.invalidate(PaintElementType::VIEW);
             h.set_focus(1)
@@ -227,7 +256,7 @@ fn add_account() {
     let window = dialog.downgrade();
     add.connect_clicked(move |_| {
         let name = entry.text().trim().to_owned();
-        if !valid_name(&name) {
+        if !valid_name(&name) || ui(|u| u.names().iter().any(|n| u.display(n) == name)) {
             error.set_label("Use letters, numbers, spaces, - or _.");
             error.set_visible(true);
             return;
@@ -244,13 +273,25 @@ fn add_account() {
         if let Some(d) = window.upgrade() {
             d.close()
         }
-        add_row(&name);
+        settings::refresh();
         open(&name);
     });
     dialog.present();
 }
 fn add_row(name: &str) {
-    let row = gtk::Button::with_label(name);
+    let row = gtk::Button::with_label(&ui(|u| {
+        let n = u.unread(name);
+        let label = if u.current().as_deref() == Some(name) {
+            format!("✓   {}", u.display(name))
+        } else {
+            u.display(name)
+        };
+        if n > 0 {
+            format!("{label} ({n})")
+        } else {
+            label
+        }
+    }));
     row.add_css_class("flat");
     let name = name.to_owned();
     row.connect_clicked(move |_| open(&name));
@@ -295,51 +336,16 @@ fn build(root: PathBuf, app: &adw::Application) {
     picker.set_child(Some(&title));
     header.pack_start(&picker);
     let list = popup(&picker);
+    picker.connect_notify_local(Some("active"), |_, _| {
+        glib::idle_add_local_once(settings::refresh);
+    });
     let menu = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text("Menu")
         .build();
     menu.add_css_class("flat");
     header.pack_end(&menu);
-    let actions = popup(&menu);
-    for text in [
-        "Back",
-        "Forward",
-        "Reload",
-        "Full screen",
-        "Add account…",
-        "Quit WhatsApp",
-    ] {
-        let b = gtk::Button::with_label(text);
-        b.add_css_class("flat");
-        let menu = menu.downgrade();
-        b.connect_clicked(move |_| {
-            if let Some(m) = menu.upgrade() {
-                m.popdown()
-            }
-            match text {
-                "Add account…" => add_account(),
-                "Quit WhatsApp" => ui(|u| u.window.close()),
-                "Full screen" => ui(|u| {
-                    if u.window.is_fullscreen() {
-                        u.window.unfullscreen()
-                    } else {
-                        u.window.fullscreen()
-                    }
-                }),
-                _ => {
-                    if let Some(b) = browser() {
-                        match text {
-                            "Back" => b.go_back(),
-                            "Forward" => b.go_forward(),
-                            _ => b.reload(),
-                        }
-                    }
-                }
-            }
-        });
-        actions.append(&b)
-    }
+    menu::bind(&window, &menu);
     let picture = gtk::Picture::builder()
         .can_shrink(true)
         .focusable(true)
@@ -348,27 +354,49 @@ fn build(root: PathBuf, app: &adw::Application) {
         .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&picture));
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&picture));
+    let progress = gtk::ProgressBar::builder()
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    overlay.add_overlay(&progress);
+    toolbar.set_content(Some(&overlay));
     window.set_content(Some(&toolbar));
-    input::bind(&picture);
-    window.connect_close_request(|_| {
-        ui(|u| {
-            if !u.closing.replace(true) {
-                let views = u.views.borrow().clone();
-                for (_, (_, b)) in views {
-                    if let Some(h) = b.host() {
-                        h.close_browser(1)
-                    }
-                }
-                if !u.pending.get() && u.views.borrow().is_empty() {
-                    u.loop_.quit()
-                }
-            }
-        });
+    input::bind(&picture, None);
+    tray::visibility(&picture);
+    window.connect_close_request(|w| {
+        if tray::can_hide() {
+            w.set_visible(false)
+        } else {
+            menu::quit()
+        }
         glib::Propagation::Stop
     });
+    let prefs = glib::KeyFile::new();
+    let _ = prefs.load_from_file(root.join("settings.ini"), glib::KeyFileFlags::NONE);
+    let width = prefs
+        .integer("window", "width")
+        .unwrap_or(1240)
+        .clamp(420, 4096);
+    let height = prefs
+        .integer("window", "height")
+        .unwrap_or(820)
+        .clamp(360, 4096);
+    window.set_default_size(width, height);
+    if prefs.boolean("window", "maximized").unwrap_or(false) {
+        window.maximize()
+    }
     UI.with(|s| {
         s.set(Ui {
+            prefs,
+            header,
+            tray: Default::default(),
+            delete: Default::default(),
+            detached: Default::default(),
+            detach_next: Cell::new(false),
+            next_id: Cell::new(1),
+            progress,
             badge,
             loaded: Default::default(),
             counts: Default::default(),
@@ -391,31 +419,13 @@ fn build(root: PathBuf, app: &adw::Application) {
     ui(|u| {
         let accounts = u.root.join("WA-default");
         std::fs::create_dir_all(accounts).unwrap();
-        add_row("default");
-        for e in std::fs::read_dir(&u.root).unwrap().flatten() {
-            let Some(n) = e
-                .file_name()
-                .to_string_lossy()
-                .strip_prefix("WA-")
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            if n != "default"
-                && e.file_type().is_ok_and(|t| t.is_dir())
-                && n.chars().all(|c| c.is_alphanumeric() || " -_".contains(c))
-            {
-                add_row(&n)
-            }
+        settings::refresh();
+        if u.enabled("borderless") {
+            menu::run("Borderless mode (hide header & border)")
         }
-        let add = gtk::Button::with_label("Add account…");
-        add.add_css_class("flat");
-        add.connect_clicked(|_| {
-            ui(|u| u.picker.popdown());
-            add_account()
-        });
-        u.list.append(&add);
-        u.window.present()
+        if !std::env::args().any(|a| a == "--start-in-tray") || !tray::can_hide() {
+            u.window.present()
+        }
     });
 }
 
@@ -465,6 +475,7 @@ fn main() {
         std::fs::create_dir_all(path).unwrap();
     }
     let settings = Settings {
+        javascript_flags: CefString::from("--optimize-for-size"),
         windowless_rendering_enabled: 1,
         root_cache_path: CefString::from(root.to_str().unwrap()),
         ..Default::default()
@@ -472,7 +483,7 @@ fn main() {
     if initialize(
         Some(args.as_main_args()),
         Some(&settings),
-        None,
+        Some(&mut handlers::Desktop::new()),
         std::ptr::null_mut(),
     ) == 0
     {
@@ -480,6 +491,9 @@ fn main() {
     }
     glib::set_prgname(Some(APP_ID));
     glib::set_application_name("WhatsApp");
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
     adw::init().unwrap();
     gtk::Window::set_default_icon_name(ICON);
     let app = adw::Application::builder()
@@ -491,6 +505,7 @@ fn main() {
     build(root.clone(), &app);
     let timer = glib::timeout_add_local(Duration::from_millis(10), || {
         do_message_loop_work();
+        detached::resize();
         ui(|u| {
             let size = (u.picture.width(), u.picture.height());
             if size.0 > 0 && size.1 > 0 && u.size.replace(size) != size {
@@ -502,9 +517,19 @@ fn main() {
         glib::ControlFlow::Continue
     });
     glib::idle_add_local_once(move || {
+        if !opts.iter().any(|a| a == "--account") {
+            if let Some(last) = ui(|u| {
+                u.prefs
+                    .string("window", "last")
+                    .ok()
+                    .filter(|s| u.names().iter().any(|n| n == s.as_str()))
+            }) {
+                initial = last.to_string()
+            }
+        }
         open(&initial);
         if opts.first().is_some_and(|s| s == "--manage-accounts") {
-            ui(|u| u.picker.popup())
+            settings::dialog(false)
         }
     });
     if std::env::var_os("WA_NATIVE_SMOKE").is_some() && root.starts_with("/tmp") {
@@ -514,6 +539,7 @@ fn main() {
     timer.remove();
     ui(|u| u.window.destroy());
     shutdown();
+    settings::cleanup();
 }
 
 #[cfg(test)]

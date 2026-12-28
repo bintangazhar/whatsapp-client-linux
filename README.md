@@ -28,6 +28,36 @@ right. Choose **Add account** to link a second profile. Switching accounts
 keeps the same window and hides the inactive Chromium view. Profiles live in
 `$XDG_DATA_HOME/whatsapp-cef/WA-NAME` and require a new QR login.
 
+### Tray, accounts and memory
+
+Open **☰ → Manage accounts** (`Ctrl+.`) to rename accounts, detach a chat
+window, set up login autostart or configure the tray. On GNOME, enable the
+AppIndicator extension. Closing the main window hides it only if the tray is
+available and close-to-tray is enabled. Use **Quit WhatsApp** (`Ctrl+Q`) to exit.
+The tray menu includes account selection, unread counts and minimize/restore.
+
+By default, switching accounts keeps the previous session running in the
+background. **Release inactive accounts** closes the previous embedded browser
+when switching to another account. This can interrupt a call and stops
+notifications for that account until you reopen it. Its login stays on disk.
+Detached windows stay active. Hiding the main window releases its displayed
+frame and suspends painting without closing the active browser.
+
+Use **Privacy permissions** to control microphone, camera, notification
+and location requests. Clearing a profile asks for confirmation and quits
+the app before removing the selected profile's local data.
+Renaming changes the display name and keeps the original directory name
+for command-line use.
+
+| Shortcut | Action |
+| --- | --- |
+| Alt + Left / Right | Back / Forward |
+| Ctrl + R / Ctrl + Shift + R | Reload / bypass cache |
+| Ctrl + Home | Return to WhatsApp Web |
+| Ctrl + Plus / Minus / 0 | Zoom in / out / reset |
+| F11 | Toggle full screen |
+| Ctrl + Shift + B | Hide or restore the header |
+
 ### Optional system browser mode
 
 Use `whatsapp --chrome` to open the previous browser profile in Google Chrome
@@ -50,7 +80,7 @@ or unlink the device from your phone. Use the same browser for each profile.
 ## Upgrading from 1.x
 
 Existing browser profiles are preserved. Sessions from 1.x require a new QR
-login. The tray and autostart are unavailable in this alpha.
+login. The native desktop version includes tray and autostart settings.
 Disable any previous autostart entry before switching.
 
 ## Build and test

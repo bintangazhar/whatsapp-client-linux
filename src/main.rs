@@ -12,6 +12,8 @@ const HELP: &str = "WhatsApp Linux (Rust)
   whatsapp --list-accounts     List profile names
   whatsapp --manage-accounts   Choose or add an account
   whatsapp --chrome            Launch using system Chrome or Chromium
+  whatsapp --no-tray           Disable the native tray for this launch
+  whatsapp --start-in-tray     Start hidden if a native tray is available
   whatsapp --version           Show version";
 
 fn data_home() -> Result<PathBuf, String> {
@@ -110,7 +112,11 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     if matches!(
         args.as_slice(),
-        [] | ["--manage-accounts"] | ["--account", _] | ["--list-accounts"]
+        [] | ["--no-tray"]
+            | ["--start-in-tray"]
+            | ["--manage-accounts"]
+            | ["--account", _]
+            | ["--list-accounts"]
     ) {
         use std::os::unix::process::CommandExt;
         let exe = env::current_exe().map_err(|e| e.to_string())?;

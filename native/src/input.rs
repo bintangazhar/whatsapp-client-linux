@@ -13,8 +13,17 @@ fn flags(state: Mods) -> u32 {
     .filter_map(|(mask, n)| state.contains(mask).then_some(n))
     .sum()
 }
-fn key_event(key: Key, code: u32, state: Mods, down: bool) {
-    let Some(h) = host() else { return };
+pub fn target(id: Option<usize>) -> Option<BrowserHost> {
+    match id {
+        None => host(),
+        Some(id) => UI
+            .try_with(|slot| slot.get()?.views.borrow().get(&id)?.1.host())
+            .ok()
+            .flatten(),
+    }
+}
+fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, down: bool) {
+    let Some(h) = target(id) else { return };
     let ch = key.to_unicode().unwrap_or_default();
     let vk = match key {
         Key::Return | Key::KP_Enter => 13,
@@ -66,16 +75,18 @@ fn pointer(x: f64, y: f64, state: Mods) -> MouseEvent {
         modifiers: flags(state),
     }
 }
-fn click(g: &gtk::GestureClick, n: i32, x: f64, y: f64, up: i32) {
+fn click(id: Option<usize>, g: &gtk::GestureClick, n: i32, x: f64, y: f64, up: i32) {
     let button = match g.current_button() {
         1 => MouseButtonType::LEFT,
         2 => MouseButtonType::MIDDLE,
         3 => MouseButtonType::RIGHT,
         _ => return,
     };
-    if let Some(h) = host() {
+    if let Some(h) = target(id) {
         if up == 0 {
-            ui(|u| u.picture.grab_focus());
+            if let Some(widget) = g.widget() {
+                widget.grab_focus();
+            }
             h.set_focus(1)
         }
         h.send_mouse_click_event(
@@ -86,26 +97,26 @@ fn click(g: &gtk::GestureClick, n: i32, x: f64, y: f64, up: i32) {
         )
     }
 }
-pub fn bind(view: &gtk::Picture) {
+pub fn bind(view: &gtk::Picture, id: Option<usize>) {
     let motion = gtk::EventControllerMotion::new();
     let pos = std::rc::Rc::new(Cell::new((0., 0.)));
     let last = pos.clone();
     motion.connect_motion(move |c, x, y| {
         last.set((x, y));
-        if let Some(h) = host() {
+        if let Some(h) = target(id) {
             h.send_mouse_move_event(Some(&pointer(x, y, c.current_event_state())), 0)
         }
     });
-    motion.connect_leave(|_| {
-        if let Some(h) = host() {
+    motion.connect_leave(move |_| {
+        if let Some(h) = target(id) {
             h.send_mouse_move_event(Some(&MouseEvent::default()), 1)
         }
     });
     view.add_controller(motion);
     let gesture = gtk::GestureClick::new();
     gesture.set_button(0);
-    gesture.connect_pressed(|g, n, x, y| click(g, n, x, y, 0));
-    gesture.connect_released(|g, n, x, y| click(g, n, x, y, 1));
+    gesture.connect_pressed(move |g, n, x, y| click(id, g, n, x, y, 0));
+    gesture.connect_released(move |g, n, x, y| click(id, g, n, x, y, 1));
     view.add_controller(gesture);
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
     scroll.connect_scroll(move |c, dx, dy| {
@@ -115,7 +126,7 @@ pub fn bind(view: &gtk::Picture) {
         } else {
             1.
         };
-        if let Some(h) = host() {
+        if let Some(h) = target(id) {
             h.send_mouse_wheel_event(
                 Some(&pointer(x, y, c.current_event_state())),
                 (-dx * scale) as i32,
@@ -126,20 +137,20 @@ pub fn bind(view: &gtk::Picture) {
     });
     view.add_controller(scroll);
     let keys = gtk::EventControllerKey::new();
-    keys.connect_key_pressed(|_, k, c, s| {
-        key_event(k, c, s, true);
+    keys.connect_key_pressed(move |_, k, c, s| {
+        key_event(id, k, c, s, true);
         glib::Propagation::Stop
     });
-    keys.connect_key_released(|_, k, c, s| key_event(k, c, s, false));
+    keys.connect_key_released(move |_, k, c, s| key_event(id, k, c, s, false));
     view.add_controller(keys);
     let focus = gtk::EventControllerFocus::new();
-    focus.connect_enter(|_| {
-        if let Some(h) = host() {
+    focus.connect_enter(move |_| {
+        if let Some(h) = target(id) {
             h.set_focus(1)
         }
     });
-    focus.connect_leave(|_| {
-        if let Some(h) = host() {
+    focus.connect_leave(move |_| {
+        if let Some(h) = target(id) {
             h.set_focus(0)
         }
     });
