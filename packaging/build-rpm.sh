@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build whatsapp-1.1.0-1.fc45.noarch.rpm with rpmbuild.
+# Build a native Rust package.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TOP="$HOME/rpmbuild"
+TOP="${RPM_TOPDIR:-$HOME/rpmbuild}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-PKG="whatsapp-1.1.0"
-mkdir -p "$STAGE/$PKG/data" "$TOP/SOURCES" "$TOP/RPMS/noarch" "$TOP/SRPMS"
+PKG="whatsapp-2.0.0~alpha.1"
+mkdir -p "$STAGE/$PKG/data" "$TOP/SOURCES" "$TOP/RPMS/$(uname -m)" "$TOP/SRPMS"
 
-cp whatsapp LICENSE README.md "$STAGE/$PKG/"
+cp -r src Cargo.toml Cargo.lock LICENSE README.md "$STAGE/$PKG/"
 cp data/com.whatsapp.desktop \
    data/com.whatsapp.desktop.metainfo.xml \
    data/com.whatsapp.desktop.svg \
@@ -20,10 +20,10 @@ cp data/com.whatsapp.desktop \
 tar -czf "$TOP/SOURCES/$PKG.tar.gz" -C "$STAGE" "$PKG"
 
 rpmbuild -bb packaging/whatsapp.spec \
-    --define "_topdir $TOP"
+    --define "_topdir $TOP" --define "_tmppath $STAGE"
 
 echo
 echo "Built:"
-ls -1 "$TOP/RPMS/noarch"/whatsapp-*.noarch.rpm
+ls -1 "$TOP/RPMS/$(uname -m)"/whatsapp-*.rpm
 echo
-echo "Install with:  sudo dnf install $TOP/RPMS/noarch/whatsapp-1.1.0-1.fc45.noarch.rpm"
+echo "Install with:  sudo dnf install $TOP/RPMS/$(uname -m)/whatsapp-2.0.0~alpha.1-*.rpm"

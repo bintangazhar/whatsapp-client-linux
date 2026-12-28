@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=WhatsApp
+GenericName=Unofficial WhatsApp Web Client
+Comment=Unofficial native WhatsApp client for Linux (GTK 4 / WebKitGTK)
+Exec=whatsapp %U
+Icon=com.whatsapp.desktop
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+Keywords=whatsapp;chat;messaging;meta;
+StartupNotify=true
+StartupWMClass=com.whatsapp.desktop
+Actions=Chrome;
+
+[Desktop Action Chrome]
+Name=Open in Chrome or Chromium for calls
+Name[id]=Buka di Chrome atau Chromium untuk panggilan
+Exec=whatsapp --chrome

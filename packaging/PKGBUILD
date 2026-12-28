@@ -1,19 +1,24 @@
 # Maintainer: Bintang Azhar <bintangazhar444@gmail.com>
 pkgname=whatsapp-client-linux
-pkgver=1.1.0
+pkgver=2.0.0alpha1
 pkgrel=1
-pkgdesc="Native WhatsApp client for Linux (GTK 4 + WebKitGTK 6), unofficial"
-arch=('any')
+pkgdesc="Native WhatsApp client for Linux (Rust), unofficial"
+arch=('x86_64' 'aarch64')
 url="https://github.com/bintangazhar/whatsapp-client-linux"
 license=('MIT')
-depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'webkit2gtk-6.0' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'adwaita-icon-theme')
-makedepends=('git')
-source=("git+https://github.com/bintangazhar/whatsapp-client-linux.git#tag=v$pkgver")
+depends=('chromium' 'zenity')
+makedepends=('git' 'cargo')
+source=("git+https://github.com/bintangazhar/whatsapp-client-linux.git#tag=v2.0.0-alpha.1")
 sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/$pkgname"
+    cargo build --release --locked
+}
 
 package() {
     cd "$srcdir/$pkgname"
-    install -Dm755 whatsapp "$pkgdir/usr/bin/whatsapp"
+    install -Dm755 target/release/whatsapp "$pkgdir/usr/bin/whatsapp"
     install -Dm644 data/com.whatsapp.desktop \
         "$pkgdir/usr/share/applications/com.whatsapp.desktop"
     install -Dm644 data/com.whatsapp.desktop.metainfo.xml \

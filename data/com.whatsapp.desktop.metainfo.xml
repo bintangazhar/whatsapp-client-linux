@@ -7,10 +7,7 @@
   <summary>Unofficial native WhatsApp client for Linux</summary>
   <description>
     <p>
-      A native GTK 4 / libadwaita / WebKitGTK wrapper around WhatsApp Web for
-      Linux: no Electron, no bundled Chromium. Persistent
-      multi-account logins, system tray, borderless mode, and system
-      dark/light support, using the web stack your distribution already ships.
+      A Rust launcher for WhatsApp Web with separate account profiles in Google Chrome or Chromium.
     </p>
     <p>
       This is an unofficial community project and is not affiliated with or

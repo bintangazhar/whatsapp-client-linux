@@ -1,37 +1,26 @@
 Name:           whatsapp
-Version:        1.1.0
+Version:        2.0.0~alpha.1
 Release:        1%{?dist}
-Summary:        WhatsApp for Linux (GTK 4 + WebKitGTK)
+Summary:        WhatsApp for Linux (Rust launcher)
 License:        MIT
 URL:            https://web.whatsapp.com
-BuildArch:      noarch
+BuildRequires:  cargo
 Source0:        whatsapp-%{version}.tar.gz
 
-Requires:       python3
-Requires:       python3-gobject
-Requires:       gtk4
-Requires:       libadwaita
-Requires:       webkitgtk6.0
-Requires:       gstreamer1
-Requires:       gstreamer1-plugins-base
-Requires:       gstreamer1-plugins-good
-Requires:       adwaita-icon-theme
+Requires:       (google-chrome-stable or chromium)
+Requires:       zenity
 
-# No compilation needed: the app is a PyGObject program using system libraries.
 %description
-A native Linux app wrapping WhatsApp Web with GTK 4,
-libadwaita and WebKitGTK 6. Persistent login profile, system dark/light
-style, downloads to ~/Downloads, external links in the system browser,
-and unread count in the title bar. No Electron, no bundled Chromium.
+Rust launcher for WhatsApp Web with isolated Chrome or Chromium profiles.
 
 %prep
 %setup -q
 
 %build
-# nothing to build
+cargo build --release --locked --offline
 
 %install
-install -Dm755 whatsapp %{buildroot}%{_bindir}/whatsapp
+install -Dm755 target/release/whatsapp %{buildroot}%{_bindir}/whatsapp
 install -Dm644 data/com.whatsapp.desktop \
     %{buildroot}%{_datadir}/applications/com.whatsapp.desktop
 install -Dm644 data/com.whatsapp.desktop.svg \

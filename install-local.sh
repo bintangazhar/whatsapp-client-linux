@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-install -Dm755 whatsapp "$HOME/.local/bin/whatsapp"
+cargo build --locked --release
+install -Dm755 target/release/whatsapp "$HOME/.local/bin/whatsapp"
 install -Dm644 data/com.whatsapp.desktop \
     "$HOME/.local/share/applications/com.whatsapp.desktop"
 install -Dm644 data/com.whatsapp.desktop.svg \

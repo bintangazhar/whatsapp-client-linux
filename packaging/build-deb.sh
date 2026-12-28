@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Build whatsapp_1.1.0_<arch>.deb for Debian/Ubuntu-family distributions.
-# Usage: build-deb.sh [amd64|arm64|armhf|...]   (default: amd64)
-# The package contents are architecture-independent (Python script plus
-# data files), so any Debian architecture can be built on any host.
-# Requires dpkg-deb (Debian/Ubuntu: apt install dpkg-dev; Fedora: dnf install dpkg).
+# Build a native Debian package with Cargo and dpkg-deb.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="1.1.0"
-ARCH="${1:-amd64}"
+VERSION="2.0.0~alpha.1"
+case "$(uname -m)" in
+    x86_64) ARCH=amd64 ;;
+    aarch64) ARCH=arm64 ;;
+    *) echo "Unsupported build host" >&2; exit 1 ;;
+esac
+[[ "${1:-$ARCH}" == "$ARCH" ]] || { echo "Build on a $1 host" >&2; exit 1; }
+cargo build --release --locked
 OUT="$PWD/whatsapp_${VERSION}_${ARCH}.deb"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -21,7 +23,7 @@ mkdir -p "$PKGROOT/DEBIAN" \
          "$PKGROOT/usr/share/icons/hicolor/256x256/apps" \
          "$PKGROOT/usr/share/doc/whatsapp"
 
-install -Dm755 whatsapp "$PKGROOT/usr/bin/whatsapp"
+install -Dm755 target/release/whatsapp "$PKGROOT/usr/bin/whatsapp"
 install -Dm644 data/com.whatsapp.desktop \
     "$PKGROOT/usr/share/applications/com.whatsapp.desktop"
 install -Dm644 data/com.whatsapp.desktop.metainfo.xml \
@@ -53,14 +55,12 @@ Version: $VERSION
 Section: net
 Priority: optional
 Architecture: $ARCH
-Depends: python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, gir1.2-webkit2-6.0, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, libadwaita-1-0, adwaita-icon-theme
+Depends: libc6, google-chrome-stable | chromium | chromium-browser, zenity
 Maintainer: Bintang Azhar <bintangazhar444@gmail.com>
 Homepage: https://github.com/bintangazhar/whatsapp-client-linux
 Installed-Size: $SIZE_KB
 Description: WhatsApp for Linux (unofficial native client)
- A native GTK 4 + libadwaita + WebKitGTK 6 wrapper around WhatsApp Web:
- persistent multi-account logins, system tray, borderless mode, and
- system dark/light support. No Electron, no bundled Chromium.
+ Rust launcher for WhatsApp Web with isolated Chrome or Chromium profiles.
  .
  This is an unofficial community project, not affiliated with Meta.
 EOF

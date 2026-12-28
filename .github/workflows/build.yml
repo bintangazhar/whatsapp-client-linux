@@ -18,15 +18,14 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
-          dnf install -y git rpm-build python3 python3-gobject gtk4 libadwaita \
-            webkitgtk6.0 curl file squashfs-tools
+          dnf install -y git rpm-build cargo curl file squashfs-tools
       - uses: actions/checkout@v4
-      - name: Syntax check
-        run: python3 -m py_compile whatsapp
+      - name: Rust tests
+        run: cargo test --locked
       - name: Build RPM
         run: |
           ./packaging/build-rpm.sh
-          cp ~/rpmbuild/RPMS/noarch/whatsapp-*.rpm .
+          cp ~/rpmbuild/RPMS/x86_64/whatsapp-*.rpm .
       - name: Build AppImage
         run: |
           mkdir -p .build-tmp
@@ -41,27 +40,29 @@ jobs:
 
   ubuntu:
     name: DEB (Ubuntu/Debian)
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y dpkg-dev python3
-      - name: Syntax check
-        run: python3 -m py_compile whatsapp
-      - name: Build DEB (amd64 + arm64)
+      - name: Rust tests
+        run: cargo test --locked
+      - name: Build native DEB
         run: |
           ./packaging/build-deb.sh
-          ./packaging/build-deb.sh arm64
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: debian-package
+          name: debian-package-${{ matrix.runner }}
           path: whatsapp_*.deb
 
   flatpak:
-    name: Flatpak (any distro)
+    name: Legacy GTK Flatpak (v1.1.0)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,5 +80,5 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: flatpak-bundle
+          name: legacy-flatpak-bundle
           path: whatsapp.flatpak

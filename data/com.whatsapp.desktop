@@ -2,11 +2,16 @@
 Type=Application
 Name=WhatsApp
 GenericName=Unofficial WhatsApp Web Client
-Comment=Unofficial native WhatsApp client for Linux (GTK 4 / WebKitGTK)
-Exec=whatsapp %U
+Comment=WhatsApp Web in Chrome or Chromium
+Exec=whatsapp
 Icon=com.whatsapp.desktop
 Terminal=false
 Categories=Network;Chat;InstantMessaging;
 Keywords=whatsapp;chat;messaging;meta;
 StartupNotify=true
-StartupWMClass=com.whatsapp.desktop
+Actions=Accounts;
+
+[Desktop Action Accounts]
+Name=Choose or add account
+Name[id]=Pilih atau tambah akun
+Exec=whatsapp --manage-accounts
