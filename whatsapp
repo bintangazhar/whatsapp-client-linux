@@ -1,8 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-if [ "${1:-}" = --legacy ]; then
-    shift
-    exec ./legacy/whatsapp "$@"
-fi
+case "${1:-}" in
+    ""|--manage-accounts|--account|--list-accounts) exec cargo run --quiet --locked --manifest-path native/Cargo.toml -- "$@" ;;
+esac
 exec cargo run --locked --quiet -- "$@"

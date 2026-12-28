@@ -4,21 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 cargo build --locked --release
-# Keep the terminal command and GNOME launcher on the same backend.
-desktop=data/com.whatsapp.desktop
-if /usr/bin/env python3 -c 'import gi
-for name, version in [("Gtk", "4.0"), ("Adw", "1"), ("WebKit", "6.0")]:
-    gi.require_version(name, version)
-from gi.repository import Gtk, Adw, WebKit' 2>/dev/null; then
-    install -Dm755 target/release/whatsapp "$HOME/.local/bin/whatsapp-chrome"
-    install -Dm755 legacy/whatsapp "$HOME/.local/bin/whatsapp"
-    ln -sfn whatsapp "$HOME/.local/bin/whatsapp-gtk"
-    desktop=legacy/com.whatsapp.desktop
-else
-    echo "GTK runtime unavailable. Using the Chromium desktop window." >&2
-    install -Dm755 target/release/whatsapp "$HOME/.local/bin/whatsapp"
+./native/install.sh
+install -Dm755 target/release/whatsapp "$HOME/.local/bin/whatsapp"
+if [[ "$(readlink "$HOME/.local/bin/whatsapp-chrome" || true)" == whatsapp ]]; then
+    unlink "$HOME/.local/bin/whatsapp-chrome"
+    printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/bin/whatsapp" --chrome "$@"' > "$HOME/.local/bin/whatsapp-chrome"
+    chmod +x "$HOME/.local/bin/whatsapp-chrome"
 fi
-install -Dm644 "$desktop" \
+if [[ "$(readlink "$HOME/.local/bin/whatsapp-gtk" || true)" == whatsapp ]]; then
+    unlink "$HOME/.local/bin/whatsapp-gtk"
+fi
+install -Dm644 data/com.whatsapp.desktop \
     "$HOME/.local/share/applications/com.whatsapp.desktop"
 install -Dm644 data/com.whatsapp.desktop.svg \
     "$HOME/.local/share/icons/hicolor/scalable/apps/com.whatsapp.desktop.svg"

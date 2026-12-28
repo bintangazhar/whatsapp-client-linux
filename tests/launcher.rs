@@ -27,7 +27,7 @@ fn isolated_browser_launches() {
         .contains("whatsapp-chrome\n"));
     fake("google-chrome", r#"echo Chrome; printf '%s\n' "$@""#);
     let work = run(&["--account", "Work 1"]);
-    assert_eq!(String::from_utf8(work.stdout.clone()).unwrap(),format!("Chrome\n--user-data-dir={}/whatsapp-accounts/Work 1\n--no-first-run\n--no-default-browser-check\n--app=https://web.whatsapp.com\n",dir.display()));
+    assert_eq!(String::from_utf8(work.stdout.clone()).unwrap(),format!("Chrome\n--user-data-dir={}/whatsapp-accounts/Work 1\n--no-first-run\n--no-default-browser-check\n--app=https://web.whatsapp.com\n--remote-debugging-pipe\n",dir.display()));
     fake("zenity", "echo 'Work 1'");
     assert_eq!(run(&["--manage-accounts"]).stdout, work.stdout);
     assert_eq!(run(&["--list-accounts"]).stdout, b"default\nWork 1\n");

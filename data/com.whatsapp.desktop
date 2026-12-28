@@ -2,7 +2,7 @@
 Type=Application
 Name=WhatsApp
 GenericName=Unofficial WhatsApp Web Client
-Comment=WhatsApp Web in Chrome or Chromium
+Comment=WhatsApp Web with separate account profiles
 Exec=whatsapp
 Icon=com.whatsapp.desktop
 Terminal=false

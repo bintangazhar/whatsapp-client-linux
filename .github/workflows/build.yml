@@ -49,7 +49,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev python3
+          sudo apt-get install -y dpkg-dev
       - name: Rust tests
         run: cargo test --locked
       - name: Build native DEB
@@ -60,25 +60,3 @@ jobs:
         with:
           name: debian-package-${{ matrix.runner }}
           path: whatsapp_*.deb
-
-  flatpak:
-    name: Legacy GTK Flatpak (v1.1.0)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Flatpak tooling
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-      - name: Build Flatpak bundle
-        run: |
-          flatpak-builder --user --repo=repo --install-deps-from=flathub \
-            --force-clean --disable-rofiles-fuse \
-            build-dir packaging/com.whatsapp.desktop.yml
-          flatpak build-bundle repo whatsapp.flatpak com.whatsapp.desktop
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: legacy-flatpak-bundle
-          path: whatsapp.flatpak

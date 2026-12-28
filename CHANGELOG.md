@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Local Rust desktop build with a single libadwaita header and embedded Chromium profiles.
+
+### Changed
+
+- Use the Rust launcher for all installs. Removed the old GTK client and its Flatpak build.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added

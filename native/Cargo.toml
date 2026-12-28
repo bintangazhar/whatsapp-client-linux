@@ -1,0 +1,11 @@
+[package]
+name="whatsapp-native"
+version="2.0.0-alpha.1"
+edition="2021"
+
+[dependencies]
+cef={version="158.1.1",default-features=false,features=["sandbox","resources"]}
+gtk={package="gtk4",version="0.11",features=["v4_10"]}
+adw={package="libadwaita",version="0.9",features=["v1_4"]}
+[profile.dev]
+debug=0

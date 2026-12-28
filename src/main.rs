@@ -1,16 +1,17 @@
+mod chrome;
 use std::{
     env, fs, io,
-    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
 const HELP: &str = "WhatsApp Linux (Rust)
-  whatsapp                     Open the default profile in Chrome or Chromium
+  whatsapp                     Open WhatsApp in the installed desktop window
   whatsapp --account NAME      Open or create a separate profile
   whatsapp --list-accounts     List profile names
-  whatsapp --manage-accounts   Choose or enter a profile using Zenity
-  whatsapp --chrome            Alias for the default launch
+  whatsapp --manage-accounts   Choose or add an account
+  whatsapp --chrome            Launch using system Chrome or Chromium
   whatsapp --version           Show version";
 
 fn data_home() -> Result<PathBuf, String> {
@@ -68,7 +69,7 @@ fn accounts(root: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-fn launch(path: &Path) -> Result<(), String> {
+fn launch(path: &Path, name: &str) -> Result<(), String> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -85,14 +86,18 @@ fn launch(path: &Path) -> Result<(), String> {
         "chromium",
         "chromium-browser",
     ] {
-        let err = Command::new(browser)
-            .arg(&arg)
+        let mut cmd = Command::new(browser);
+        cmd.arg(&arg)
             .args([
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--app=https://web.whatsapp.com",
             ])
-            .exec();
+            .arg("--remote-debugging-pipe");
+        let err = match chrome::run(cmd, name) {
+            Ok(()) => return Ok(()),
+            Err(err) => err,
+        };
         if err.kind() != io::ErrorKind::NotFound {
             return Err(format!("{browser}: {err}"));
         }
@@ -103,6 +108,19 @@ fn launch(path: &Path) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if matches!(
+        args.as_slice(),
+        [] | ["--manage-accounts"] | ["--account", _] | ["--list-accounts"]
+    ) {
+        use std::os::unix::process::CommandExt;
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        if let Some(prefix) = exe.parent().and_then(Path::parent) {
+            let native = prefix.join("lib/whatsapp-native/whatsapp-native");
+            if native.is_file() {
+                return Err(Command::new(native).args(&args).exec().to_string());
+            }
+        }
+    }
     let name = match args.as_slice() {
         ["--help" | "-h"] => {
             println!("{HELP}");
@@ -143,7 +161,7 @@ fn run() -> Result<(), String> {
         }
         _ => return Err(HELP.into()),
     };
-    launch(&profile(&data_home()?, &name)?)
+    launch(&profile(&data_home()?, &name)?, &name)
 }
 fn main() -> ExitCode {
     match run() {

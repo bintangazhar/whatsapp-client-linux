@@ -20,41 +20,16 @@ Please file an issue with:
 - how you installed (RPM / AppImage / local / from source) and app version
   (`whatsapp --version`),
 - steps to reproduce, expected vs. actual behavior,
-- relevant log output (run `WHATSAPP_DEBUG=1 whatsapp` for extra detail).
+- relevant terminal output with personal information removed.
 
-Never attach your profile directories (`~/.local/share/whatsapp/`) or QR codes:
+Never attach your profile directories or QR codes:
 they contain your session.
 
 ## Development setup
 
-Runtime requirements (Fedora 45 Workstation already ships these):
-
-```bash
-sudo dnf install python3 python3-gobject gtk4 libadwaita webkitgtk6.0
-```
-
-Run straight from the checkout:
-
-```bash
-./whatsapp
-```
-
-Install per-user (`~/.local`) with `./install-local.sh`. For packaging work see
-[Building](README.md#development) in the README.
-
-## Code style
-
-- The app is a **single-file Python 3 program** (`whatsapp`) built on
-  PyGObject (GTK 4 / libadwaita / WebKitGTK 6). Keep it that way: no new
-  runtime dependencies without discussion, no minified or generated code in
-  the main file.
-- Prefer small, clear functions; type hints where they aid readability;
-  `from __future__ import annotations` is already enabled.
-- User-facing strings are English (matching the upstream UI language).
-- Verify your change actually runs: launch the app and exercise the affected
-  path (e.g. multi-account, tray, borderless) before submitting.
-- Security-sensitive defaults matter here (permissions, storage, external
-  links). If your change touches them, explain the reasoning in the PR.
+Install Rust, Cargo, GTK4 and libadwaita development packages. Run `cargo test --locked`
+and launch `./whatsapp` to exercise the affected flow. Format Rust code with
+`cargo fmt`. See [Build and test](README.md#build-and-test) for packaging.
 
 ## Pull requests
 
@@ -70,5 +45,4 @@ Install per-user (`~/.local`) with `./install-local.sh`. For packaging work see
 
 Releases follow [Semantic Versioning](https://semver.org/): MAJOR for
 incompatible changes, MINOR for backward-compatible features, PATCH for
-backward-compatible fixes. Maintainers cut releases from `vX.Y.Z` tags:
-see *Versioning & releasing* in the README.
+backward-compatible fixes. Maintainers cut releases from `vX.Y.Z` tags.

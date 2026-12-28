@@ -1,14 +1,13 @@
 # WhatsApp Linux · Rust 2.0 alpha
 
-Unofficial Linux launcher for WhatsApp Web. The Rust executable starts Google
-Chrome or Chromium in an app window and hands the process over to the browser.
-The browser handles WebRTC, downloads, notifications and media permissions.
-This project is independent of Meta.
+Unofficial Rust desktop client for WhatsApp Web. The native GTK4 and libadwaita
+window embeds Chromium via CEF. This project is independent of Meta.
 
 ## Run from source
 
-Install Rust and Cargo, plus Google Chrome or Chromium on PATH. Install Zenity
-for the graphical account chooser. No external Rust crates are required.
+Install Rust, Cargo, pkg-config, GTK 4.10+ and libadwaita 1.4+ development
+packages. Fedora users can install `cargo gtk4-devel libadwaita-devel`.
+Cargo downloads the matching CEF distribution on the first native build.
 
 ```sh
 ./whatsapp
@@ -17,15 +16,23 @@ for the graphical account chooser. No external Rust crates are required.
 ./whatsapp --manage-accounts
 ```
 
-The development script runs Cargo. For a standalone optimized launcher run
-`cargo build --release --locked` and start `./target/release/whatsapp`.
+The development script builds the native app from `native/Cargo.toml`.
 Run `./install-local.sh` to replace the per-user launcher and desktop entry
-under `~/.local`. With the [GTK dependencies](legacy/README.md) installed, the per-user
-desktop shortcut and `whatsapp` command open the original GTK window. Use
-**☰ → Manage accounts** to add an account. The header switcher appears
-when there are multiple accounts. Right-click the shortcut for Chrome calls.
-The `whatsapp-chrome` CLI and standalone Rust packages continue to open Chromium.
-GTK and Chrome keep separate logins.
+under `~/.local`. Both the desktop shortcut and the `whatsapp` command launch
+the same Rust binary. Right-click the shortcut to choose or add an account.
+
+## Window layout
+
+The native header contains an account picker on the left and a menu on the
+right. Choose **Add account** to link a second profile. Switching accounts
+keeps the same window and hides the inactive Chromium view. Profiles live in
+`$XDG_DATA_HOME/whatsapp-cef/WA-NAME` and require a new QR login.
+
+### Optional system browser mode
+
+Use `whatsapp --chrome` to open the previous browser profile in Google Chrome
+or Chromium. This fallback uses a private DevTools pipe for the browser header.
+Standalone RPM, DEB and AppImage builds still use this mode with Zenity.
 
 ## Login and calls
 
@@ -34,25 +41,23 @@ for web.whatsapp.com in the browser. Open a conversation and select the voice
 or video call icon. Availability depends on the account and browser.
 See [WhatsApp Web calling](https://faq.whatsapp.com/2092488194268012/).
 
-The default profile reuses the earlier `--chrome` directory at
+The system browser fallback reuses the earlier `--chrome` directory at
 `$XDG_DATA_HOME/whatsapp-chrome`. Named profiles live in
 `$XDG_DATA_HOME/whatsapp-accounts/NAME`. The data root defaults to
 `~/.local/share`. Treat these directories as private. Log out in WhatsApp Web
 or unlink the device from your phone. Use the same browser for each profile.
 
-## Migration from GTK
+## Upgrading from 1.x
 
-WebKit logins stay intact and require a separate QR login in Chrome.
-The Rust alpha does not implement the GTK tray, unread badge, custom shortcuts,
-autostart or close-to-tray. Disable any previous GTK autostart entry before
-switching. The old app remains available from the checkout via
-`./whatsapp --legacy` with its [GTK dependencies](legacy/README.md).
-The Flatpak manifest still targets the previous GTK release.
+Existing browser profiles are preserved. Sessions from 1.x require a new QR
+login. The tray and autostart are unavailable in this alpha.
+Disable any previous autostart entry before switching.
 
 ## Build and test
 
 ```sh
 cargo test --locked
+cargo test --locked --manifest-path native/Cargo.toml
 ./packaging/build-rpm.sh
 ./packaging/build-deb.sh
 ./packaging/build-appimage.sh
