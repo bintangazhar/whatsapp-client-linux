@@ -24,6 +24,17 @@ pub fn target(id: Option<usize>) -> Option<BrowserHost> {
 }
 fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, down: bool) {
     let Some(h) = target(id) else { return };
+    if key.to_lower() == Key::v
+        && state.contains(Mods::CONTROL_MASK)
+        && !state.intersects(Mods::SHIFT_MASK | Mods::ALT_MASK | Mods::SUPER_MASK)
+    {
+        if let Some(frame) = h.browser().and_then(|b| b.focused_frame()) {
+            if down {
+                frame.paste();
+            }
+            return;
+        }
+    }
     let ch = key.to_unicode().unwrap_or_default();
     let vk = match key {
         Key::Return | Key::KP_Enter => 13,
@@ -156,4 +167,83 @@ pub fn bind(view: &gtk::Picture, id: Option<usize>) {
         }
     });
     view.add_controller(focus)
+}
+
+wrap_context_menu_handler! {
+    pub struct ContextMenu {id:usize}
+    impl ContextMenuHandler {
+        fn run_context_menu(
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>,
+            callback: Option<&mut RunContextMenuCallback>,
+        ) -> i32 {
+            let (Some(params), Some(model), Some(callback)) = (params, model, callback) else {
+                return 0;
+            };
+            let picture = ui(|u| {
+                u.detached.borrow().get(&self.id).map(|v| v.picture.clone())
+                    .or_else(|| (u.active.get() == self.id).then(|| u.picture.clone()))
+            });
+            let Some(picture) = picture.filter(|p| p.is_mapped()) else { return 0 };
+            show_menu(&picture, density(Some(self.id)), params, model, callback.clone())
+        }
+    }
+}
+
+fn show_menu(
+    picture: &gtk::Picture,
+    scale: f64,
+    params: &ContextMenuParams,
+    model: &MenuModel,
+    callback: RunContextMenuCallback,
+) -> i32 {
+    let menu = gtk::Popover::builder().has_arrow(false).build();
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let selected = std::rc::Rc::new(Cell::new(None));
+    // The model and parameters are valid only during run_context_menu.
+    for index in 0..model.count() {
+        if model.is_visible_at(index) == 0 || model.type_at(index) != MenuItemType::COMMAND {
+            continue;
+        }
+        let command = model.command_id_at(index);
+        let label = CefString::from(&model.label_at(index)).to_string().replace('&', "");
+        let button = gtk::Button::with_label(&label);
+        if command == MenuId::PASTE.get_raw() as i32 {
+            button.set_widget_name("paste");
+        }
+        button.add_css_class("flat");
+        button.set_sensitive(model.is_enabled_at(index) != 0);
+        let choice = selected.clone();
+        let popup = menu.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(menu) = popup.upgrade() {
+                choice.set(Some(command));
+                menu.popdown();
+            }
+        });
+        items.append(&button);
+    }
+    if items.first_child().is_none() {
+        return 0;
+    }
+    menu.set_child(Some(&items));
+    menu.set_parent(picture);
+    menu.set_pointing_to(Some(&gdk::Rectangle::new(
+        (params.xcoord() as f64 / scale).round() as i32,
+        (params.ycoord() as f64 / scale).round() as i32,
+        1, 1,
+    )));
+    menu.connect_closed(move |menu| {
+        if let Some(command) = selected.take() {
+            if let Some(parent) = menu.parent() {
+                parent.grab_focus();
+            }
+            callback.cont(command, EventFlags::default());
+        } else {
+            callback.cancel();
+        }
+        menu.unparent();
+    });
+    menu.popup();
+    1
 }

@@ -2,7 +2,7 @@
 use super::*;
 
 pub fn verify() {
-    let mut phase = 0;
+    let mut phase = -3;
     let start = std::time::Instant::now();
     let mut since = start;
     glib::timeout_add_local(Duration::from_millis(250), move || {
@@ -20,6 +20,32 @@ pub fn verify() {
             return glib::ControlFlow::Continue;
         }
         match phase {
+            -3 => {
+                let js = "const probe = document.createElement('textarea'); probe.id='paste-probe'; probe.style='position:fixed;inset:0;width:300px;height:150px;z-index:2147483647'; document.body.append(probe); probe.focus()";
+                browser().unwrap().main_frame().unwrap().execute_java_script(
+                    Some(&CefString::from(js)), None, 1,
+                );
+            }
+            -2 => {
+                let event = MouseEvent { x: 50, y: 50, ..Default::default() };
+                for up in [0, 1] {
+                    host().unwrap().send_mouse_click_event(Some(&event), MouseButtonType::RIGHT, up, 1);
+                }
+            }
+            -1 => {
+                let popup = ui(|u| u.picture.first_child())
+                    .and_then(|w| w.downcast::<gtk::Popover>().ok());
+                let Some(popup) = popup else { return glib::ControlFlow::Continue };
+                assert!(popup.is_mapped());
+                let items = popup.child().unwrap();
+                let mut buttons = std::iter::successors(items.first_child(), |w| w.next_sibling());
+                assert!(buttons.any(|w| w.widget_name() == "paste" && w.is_mapped()));
+                popup.popdown();
+                browser().unwrap().main_frame().unwrap().execute_java_script(
+                    Some(&CefString::from("document.getElementById('paste-probe').remove()")), None, 1,
+                );
+                eprintln!("PASS: right-click on editable field offers Paste");
+            }
             0 => {
                 let (w, h) = ui(|u| u.size.get());
                 let ready = ui(|u| {

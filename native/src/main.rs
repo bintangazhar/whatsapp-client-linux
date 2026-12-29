@@ -165,6 +165,7 @@ wrap_life_span_handler! {
 wrap_client! {
     struct WebClient {id:usize,name:String}
     impl Client {
+        fn context_menu_handler(&self)->Option<ContextMenuHandler>{Some(input::ContextMenu::new(self.id))}
         fn download_handler(&self)->Option<DownloadHandler>{Some(handlers::Downloads::new())}
         fn load_handler(&self)->Option<LoadHandler>{Some(handlers::PageStatus::new(self.id))}
         fn request_handler(&self)->Option<RequestHandler>{Some(handlers::Navigation::new())}
