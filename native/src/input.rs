@@ -50,19 +50,9 @@ fn paste(id: Option<usize>) {
     });
 }
 
-pub(super) fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, down: bool) {
-    let Some(h) = target(id) else { return };
-    if key.to_lower() == Key::v
-        && state.contains(Mods::CONTROL_MASK)
-        && !state.intersects(Mods::SHIFT_MASK | Mods::ALT_MASK | Mods::SUPER_MASK)
-    {
-        if down {
-            paste(id);
-        }
-        return;
-    }
-    let ch = key.to_unicode().unwrap_or_default();
-    let vk = match key {
+// CEF expects Windows virtual keys for keydown/up. ASCII period (46) means Delete.
+fn virtual_key(key: Key) -> i32 {
+    match key {
         Key::Return | Key::KP_Enter => 13,
         Key::BackSpace => 8,
         Key::Delete => 46,
@@ -78,8 +68,62 @@ pub(super) fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, dow
         Key::Page_Down => 34,
         Key::Control_L | Key::Control_R => 17,
         Key::Shift_L | Key::Shift_R => 16,
-        _ => ch.to_ascii_uppercase() as i32,
-    };
+        Key::KP_Decimal => 0x6E,
+        Key::KP_Add => 0x6B,
+        Key::KP_Subtract => 0x6D,
+        Key::KP_Multiply => 0x6A,
+        Key::KP_Divide => 0x6F,
+        _ => match key.to_unicode().unwrap_or_default() {
+            ch @ ('a'..='z' | 'A'..='Z' | '0'..='9' | ' ') => ch.to_ascii_uppercase() as i32,
+            ')' => 0x30,
+            '!' => 0x31,
+            '@' => 0x32,
+            '#' => 0x33,
+            '$' => 0x34,
+            '%' => 0x35,
+            '^' => 0x36,
+            '&' => 0x37,
+            '*' => 0x38,
+            '(' => 0x39,
+            ';' | ':' => 0xBA,
+            '=' | '+' => 0xBB,
+            ',' | '<' => 0xBC,
+            '-' | '_' => 0xBD,
+            '.' | '>' => 0xBE,
+            '/' | '?' => 0xBF,
+            '`' | '~' => 0xC0,
+            '[' | '{' => 0xDB,
+            '\\' | '|' => 0xDC,
+            ']' | '}' => 0xDD,
+            '\'' | '"' => 0xDE,
+            _ => 0,
+        },
+    }
+}
+
+#[test]
+fn punctuation_uses_virtual_keys() {
+    assert_eq!(virtual_key(Key::period), 0xBE);
+    assert_eq!(virtual_key(Key::greater), 0xBE);
+    assert_eq!(virtual_key(Key::Delete), 46);
+    assert_eq!(virtual_key(Key::comma), 0xBC);
+    assert_eq!(virtual_key(Key::slash), 0xBF);
+    assert_eq!(virtual_key(Key::exclam), 0x31);
+    assert_eq!(virtual_key(Key::a), 0x41);
+}
+
+pub(super) fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, down: bool) {
+    let Some(h) = target(id) else { return };
+    if key.to_lower() == Key::v
+        && state.contains(Mods::CONTROL_MASK)
+        && !state.intersects(Mods::SHIFT_MASK | Mods::ALT_MASK | Mods::SUPER_MASK)
+    {
+        if down {
+            paste(id);
+        }
+        return;
+    }
+    let ch = key.to_unicode().unwrap_or_default();
     let mut event = KeyEvent {
         type_: if down {
             KeyEventType::RAWKEYDOWN
@@ -87,7 +131,7 @@ pub(super) fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, dow
             KeyEventType::KEYUP
         },
         native_key_code: code as i32,
-        windows_key_code: vk,
+        windows_key_code: virtual_key(key),
         modifiers: flags(state),
         ..Default::default()
     };
