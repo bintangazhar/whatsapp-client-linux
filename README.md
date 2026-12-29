@@ -1,4 +1,4 @@
-# WhatsApp Linux · Rust 2.0 alpha
+# WhatsApp Linux · Rust 2.0.0
 
 Unofficial Rust desktop client for WhatsApp Web. The native GTK4 and libadwaita
 window embeds Chromium via CEF. This project is independent of Meta.

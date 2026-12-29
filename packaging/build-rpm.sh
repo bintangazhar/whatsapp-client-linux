@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 TOP="${RPM_TOPDIR:-$HOME/rpmbuild}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-PKG="whatsapp-2.0.0~alpha.1"
+PKG="whatsapp-2.0.0"
 mkdir -p "$STAGE/$PKG/data" "$TOP/SOURCES" "$TOP/RPMS/$(uname -m)" "$TOP/SRPMS"
 
 cp -r src Cargo.toml Cargo.lock LICENSE README.md "$STAGE/$PKG/"
@@ -28,4 +28,4 @@ echo
 echo "Built:"
 ls -1 "$TOP/RPMS/$(uname -m)"/whatsapp-*.rpm
 echo
-echo "Install with:  sudo dnf install $TOP/RPMS/$(uname -m)/whatsapp-2.0.0~alpha.1-*.rpm"
+echo "Install with:  sudo dnf install $TOP/RPMS/$(uname -m)/whatsapp-2.0.0-*.rpm"

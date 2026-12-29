@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 
 [[ "$(uname -m)" == x86_64 ]] || exit 1
 cargo build --release --locked
-VERSION="2.0.0-alpha.1"
+VERSION="2.0.0"
 OUT="$PWD/WhatsApp-${VERSION}-x86_64.AppImage"
 STAGE="$(mktemp -d)"
 APPDIR="$STAGE/AppDir"

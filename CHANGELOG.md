@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-29
+
+### Fixed
+
+- Corrected punctuation input in Chromium, including periods being interpreted as Delete.
+
 ### Added
 
 - Restored the desktop menu, shortcuts, tray, privacy settings, detached accounts and optional memory saving.
