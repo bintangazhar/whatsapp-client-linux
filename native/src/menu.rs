@@ -106,12 +106,18 @@ pub fn run(action: &str) {
                     }
                     "Zoom in" | "Zoom out" | "Reset zoom" => {
                         if let Some(h) = b.host() {
-                            let level = match action {
-                                "Zoom in" => h.zoom_level() + 0.5,
-                                "Zoom out" => h.zoom_level() - 0.5,
-                                _ => 0.0,
-                            };
-                            h.set_zoom_level(level.clamp(-4., 5.));
+                            let id = ui(|u| {
+                                let id = u.active.get();
+                                let mut zoom = u.zoom.borrow_mut();
+                                let level = zoom.entry(id).or_default();
+                                *level = match action {
+                                    "Zoom in" => *level + 0.5,
+                                    "Zoom out" => *level - 0.5,
+                                    _ => 0.0,
+                                }.clamp(-4., 5.);
+                                id
+                            });
+                            apply_zoom(&h, id);
                         }
                     }
                     _ => {}

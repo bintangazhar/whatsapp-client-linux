@@ -50,11 +50,7 @@ impl ksni::Tray for Indicator {
         }
     }
     fn icon_name(&self) -> String {
-        if self.count > 0 {
-            ICON.into()
-        } else {
-            format!("{ICON}-symbolic")
-        }
+        format!("{ICON}-symbolic")
     }
     fn activate(&mut self, _x: i32, _y: i32) {
         dispatch("Open WhatsApp")

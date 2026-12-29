@@ -86,6 +86,7 @@ wrap_load_handler! {
         fn on_load_end(&self,_b:Option<&mut Browser>,frame:Option<&mut Frame>,status:i32){
             if let Some(frame)=frame{
                 if frame.is_main()!=0 && CefString::from(&frame.url()).to_string().starts_with("https://web.whatsapp.com/"){
+                    if let Some(h) = _b.and_then(|b| b.host()) { apply_zoom(&h, self.id); }
                     eprintln!("WhatsApp Web HTTP {status}");
                     if status==200{ui(|u|{u.loaded.borrow_mut().insert(self.id);})}
                 }

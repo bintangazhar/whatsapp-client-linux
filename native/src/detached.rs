@@ -3,6 +3,7 @@ pub struct View {
     pub window: adw::Window,
     pub picture: gtk::Picture,
     pub size: Cell<(i32, i32)>,
+    pub scale: Cell<f32>,
 }
 pub fn show(name: &str) {
     ui(|u| {
@@ -29,6 +30,7 @@ pub fn show(name: &str) {
             let toolbar = adw::ToolbarView::new();
             toolbar.add_top_bar(&adw::HeaderBar::new());
             let picture = gtk::Picture::builder()
+                .content_fit(gtk::ContentFit::Fill)
                 .can_shrink(true)
                 .focusable(true)
                 .hexpand(true)
@@ -46,6 +48,7 @@ pub fn show(name: &str) {
             picture.connect_map(move |_| {
                 if let Some(h) = input::target(Some(id)) {
                     h.was_hidden(0);
+                    apply_zoom(&h, id);
                     h.was_resized();
                     h.invalidate(PaintElementType::VIEW)
                 }
@@ -73,6 +76,7 @@ pub fn show(name: &str) {
                 View {
                     window: win.clone(),
                     picture: picture.clone(),
+                    scale: Cell::new(1.0),
                     size: Cell::new((900, 634)),
                 },
             );
@@ -90,6 +94,7 @@ pub fn show(name: &str) {
             picture.grab_focus();
             if let Some(h) = input::target(Some(id)) {
                 h.was_hidden(0);
+                apply_zoom(&h, id);
                 h.was_resized();
                 h.invalidate(PaintElementType::VIEW)
             }
@@ -110,12 +115,7 @@ pub fn is_detached(name: &str) -> bool {
 pub fn resize() {
     ui(|u| {
         for (id, view) in u.detached.borrow().iter() {
-            let size = (view.picture.width(), view.picture.height());
-            if size.0 > 0 && size.1 > 0 && view.size.replace(size) != size {
-                if let Some(h) = input::target(Some(*id)) {
-                    h.was_resized()
-                }
-            }
+            resize_view(&view.picture, &view.size, &view.scale, *id, || input::target(Some(*id)));
         }
     })
 }

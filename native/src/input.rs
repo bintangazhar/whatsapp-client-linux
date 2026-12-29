@@ -68,10 +68,11 @@ fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, down: bool) {
         }
     }
 }
-fn pointer(x: f64, y: f64, state: Mods) -> MouseEvent {
+fn pointer(id: Option<usize>, x: f64, y: f64, state: Mods) -> MouseEvent {
+    let scale = density(id);
     MouseEvent {
-        x: x as i32,
-        y: y as i32,
+        x: (x * scale) as i32,
+        y: (y * scale) as i32,
         modifiers: flags(state),
     }
 }
@@ -90,7 +91,7 @@ fn click(id: Option<usize>, g: &gtk::GestureClick, n: i32, x: f64, y: f64, up: i
             h.set_focus(1)
         }
         h.send_mouse_click_event(
-            Some(&pointer(x, y, g.current_event_state())),
+            Some(&pointer(id, x, y, g.current_event_state())),
             button,
             up,
             n.clamp(1, 3),
@@ -104,7 +105,7 @@ pub fn bind(view: &gtk::Picture, id: Option<usize>) {
     motion.connect_motion(move |c, x, y| {
         last.set((x, y));
         if let Some(h) = target(id) {
-            h.send_mouse_move_event(Some(&pointer(x, y, c.current_event_state())), 0)
+            h.send_mouse_move_event(Some(&pointer(id, x, y, c.current_event_state())), 0)
         }
     });
     motion.connect_leave(move |_| {
@@ -121,14 +122,14 @@ pub fn bind(view: &gtk::Picture, id: Option<usize>) {
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
     scroll.connect_scroll(move |c, dx, dy| {
         let (x, y) = pos.get();
-        let scale = if c.unit() == gdk::ScrollUnit::Wheel {
+        let scale = density(id) * if c.unit() == gdk::ScrollUnit::Wheel {
             100.
         } else {
             1.
         };
         if let Some(h) = target(id) {
             h.send_mouse_wheel_event(
-                Some(&pointer(x, y, c.current_event_state())),
+                Some(&pointer(id, x, y, c.current_event_state())),
                 (-dx * scale) as i32,
                 (-dy * scale) as i32,
             )

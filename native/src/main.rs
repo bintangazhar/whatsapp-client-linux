@@ -33,6 +33,7 @@ struct Ui {
     progress: gtk::ProgressBar,
     badge: gtk::Label,
     loaded: RefCell<std::collections::BTreeSet<usize>>,
+    zoom: RefCell<BTreeMap<usize, f64>>,
     counts: RefCell<BTreeMap<usize, u32>>,
     list: gtk::Box,
     picker: gtk::MenuButton,
@@ -40,6 +41,7 @@ struct Ui {
     active: Cell<usize>,
     views: RefCell<BTreeMap<usize, (String, Browser)>>,
     size: Cell<(i32, i32)>,
+    scale: Cell<f32>,
     pending: Cell<bool>,
     closing: Cell<bool>,
     loop_: glib::MainLoop,
@@ -74,13 +76,52 @@ fn host() -> Option<BrowserHost> {
     browser()?.host()
 }
 
+// Linux CEF paints at 1x. Request physical pixels and compensate with
+// Chromium page zoom (each level multiplies the CSS pixel size by 1.2).
+fn density(id: Option<usize>) -> f64 {
+    ui(|u| id.and_then(|i| u.detached.borrow().get(&i).map(|v| v.scale.get()))
+        .unwrap_or_else(|| u.scale.get()) as f64)
+}
+
+fn apply_zoom(h: &BrowserHost, id: usize) {
+    let offset = ui(|u| u.zoom.borrow().get(&id).copied().unwrap_or_default());
+    h.set_zoom_level(density(Some(id)).log(1.2) + offset);
+}
+
+fn resize_view(
+    picture: &gtk::Picture,
+    size: &Cell<(i32, i32)>,
+    scale: &Cell<f32>,
+    id: usize,
+    target: impl FnOnce() -> Option<BrowserHost>,
+) {
+    let dimensions = (picture.width(), picture.height());
+    if dimensions.0 <= 0 || dimensions.1 <= 0 { return }
+    // GTK 4.12 added fractional surface scale. Keep GTK 4.10 support.
+    let density = picture.native().and_then(|n| n.surface())
+        .filter(|s| s.has_property("scale"))
+        .map_or_else(|| picture.scale_factor() as f32, |s| s.property::<f64>("scale") as f32);
+    let changed = scale.replace(density) != density;
+    if size.replace(dimensions) != dimensions || changed {
+        if let Some(h) = target() {
+            if changed { apply_zoom(&h, id); }
+            h.was_resized();
+        }
+    }
+}
+
 wrap_render_handler! {
     struct Renderer {id:usize}
     impl RenderHandler {
         fn view_rect(&self,_b:Option<&mut Browser>,rect:Option<&mut Rect>){
             if let Some(rect)=rect {
                 let (width,height)=ui(|u|u.detached.borrow().get(&self.id).map_or_else(||u.size.get(),|v|v.size.get()));
-                *rect=Rect{x:0,y:0,width,height};
+                let scale = density(Some(self.id));
+                *rect = Rect {
+                    x: 0, y: 0,
+                    width: (width as f64 * scale).round() as i32,
+                    height: (height as f64 * scale).round() as i32,
+                };
             }
         }
         fn on_paint(&self,_b:Option<&mut Browser>,kind:PaintElementType,_dirty:Option<&[Rect]>,buffer:*const u8,width:i32,height:i32){
@@ -114,6 +155,7 @@ wrap_life_span_handler! {
         }
         fn on_before_close(&self,_b:Option<&mut Browser>){
             ui(|u|{
+                u.zoom.borrow_mut().remove(&self.id);
                 u.views.borrow_mut().remove(&self.id);if !u.closing.get(){glib::idle_add_local_once(settings::refresh);}u.counts.borrow_mut().remove(&self.id);u.loaded.borrow_mut().remove(&self.id);
                 if !u.pending.get() && u.views.borrow().is_empty(){u.loop_.quit()}
             });
@@ -207,6 +249,7 @@ fn open(name: &str) {
         u.save();
         if let Some(h) = host() {
             h.was_hidden(i32::from(!u.picture.is_mapped()));
+            apply_zoom(&h, id);
             h.was_resized();
             h.invalidate(PaintElementType::VIEW);
             h.set_focus(1)
@@ -356,6 +399,7 @@ fn build(root: PathBuf, app: &adw::Application) {
     header.pack_end(&menu);
     menu::bind(&window, &menu);
     let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Fill)
         .can_shrink(true)
         .focusable(true)
         .hexpand(true)
@@ -398,6 +442,7 @@ fn build(root: PathBuf, app: &adw::Application) {
     }
     UI.with(|s| {
         s.set(Ui {
+            zoom: RefCell::new(BTreeMap::new()),
             prefs,
             header,
             tray: Default::default(),
@@ -417,6 +462,7 @@ fn build(root: PathBuf, app: &adw::Application) {
             root,
             active: Cell::new(0),
             views: Default::default(),
+            scale: Cell::new(1.0),
             size: Cell::new((1240, 774)),
             pending: Cell::new(false),
             closing: Cell::new(false),
@@ -515,14 +561,7 @@ fn main() {
     let timer = glib::timeout_add_local(Duration::from_millis(10), || {
         do_message_loop_work();
         detached::resize();
-        ui(|u| {
-            let size = (u.picture.width(), u.picture.height());
-            if size.0 > 0 && size.1 > 0 && u.size.replace(size) != size {
-                if let Some(h) = host() {
-                    h.was_resized()
-                }
-            }
-        });
+        ui(|u| resize_view(&u.picture, &u.size, &u.scale, u.active.get(), host));
         glib::ControlFlow::Continue
     });
     glib::idle_add_local_once(move || {
@@ -536,6 +575,7 @@ fn main() {
                 initial = last.to_string()
             }
         }
+        ui(|u| resize_view(&u.picture, &u.size, &u.scale, u.active.get(), host));
         open(&initial);
         if opts.first().is_some_and(|s| s == "--manage-accounts") {
             settings::dialog(false)

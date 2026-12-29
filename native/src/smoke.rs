@@ -16,12 +16,22 @@ pub fn verify() {
         }
         let painted =
             ui(|u| u.picture.paintable().is_some() && u.loaded.borrow().contains(&u.active.get()));
-        if !painted {
+        if !painted || ui(|u| u.pending.get()) {
             return glib::ControlFlow::Continue;
         }
         match phase {
             0 => {
                 let (w, h) = ui(|u| u.size.get());
+                let ready = ui(|u| {
+                    let frame = u.picture.paintable().unwrap();
+                    let scale = u.scale.get();
+                    eprintln!("Frame {}x{}, viewport {w}x{h} at {scale}x", frame.intrinsic_width(), frame.intrinsic_height());
+                    (frame.intrinsic_width() as f32 - w as f32 * scale).abs() <= 1.0
+                        && (frame.intrinsic_height() as f32 - h as f32 * scale).abs() <= 1.0
+                });
+                if !ready {
+                    return glib::ControlFlow::Continue;
+                }
                 eprintln!(
                     "GTK content {w}x{h}, header height {}",
                     ui(|u| u.window.height() - h)
@@ -41,6 +51,7 @@ pub fn verify() {
                 }
             }
             4 => {
+                eprintln!("Accounts {}, active {:?}", ui(|u| u.views.borrow().len()), ui(|u| u.current()));
                 assert!(ui(
                     |u| u.views.borrow().len() == 2 && u.label.text() == "WhatsApp"
                 ));
