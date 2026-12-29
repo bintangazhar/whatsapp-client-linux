@@ -33,8 +33,16 @@ TOOL="$STAGE/appimagetool-x86_64.AppImage"
 if command -v appimagetool >/dev/null 2>&1; then
     TOOL="$(command -v appimagetool)"
 else
-    curl -L --fail -o "$TOOL" \
+    # Keep the mutable upstream `continuous` tag from silently changing the
+    # build tool. Update this digest deliberately when upgrading appimagetool.
+    APPIMAGETOOL_SHA256="e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"
+    curl --location --fail --silent --show-error -o "$TOOL" \
         "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+    if ! printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$TOOL" | sha256sum --check --status; then
+        rm -f "$TOOL"
+        echo "Downloaded appimagetool does not match the pinned SHA-256" >&2
+        exit 1
+    fi
     chmod +x "$TOOL"
 fi
 rm -f "$OUT"

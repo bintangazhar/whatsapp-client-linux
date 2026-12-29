@@ -20,5 +20,9 @@ Only the latest release receives fixes.
 ## Scope
 
 Report launcher, installer and profile isolation issues here. Report browser
-or WhatsApp Web issues to the respective vendors. Keep your host browser
-updated. It handles site permissions and stores each account's session.
+or WhatsApp Web issues to the respective vendors. The per-user native installer and Arch
+binary package bundle Chromium through CEF. Update WhatsApp Linux to update
+that runtime. The RPM, DEB, AppImage and Arch source recipes build the launcher.
+Keep system Chrome or Chromium updated for those builds and for `--chrome`. Account
+sessions are stored in local per-account profile directories. Never attach
+those profiles or session data to a security report.

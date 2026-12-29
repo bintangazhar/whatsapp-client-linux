@@ -19,7 +19,9 @@ jobs:
       - name: Install dependencies
         run: |
           dnf install -y git rpm-build cargo curl file squashfs-tools
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Rust tests
         run: cargo test --locked
       - name: Build RPM
@@ -31,7 +33,7 @@ jobs:
           mkdir -p .build-tmp
           TMPDIR="$PWD/.build-tmp" ./packaging/build-appimage.sh
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fedora-packages
           path: |
@@ -45,7 +47,9 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -56,7 +60,7 @@ jobs:
         run: |
           ./packaging/build-deb.sh
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: debian-package-${{ matrix.runner }}
           path: whatsapp_*.deb
