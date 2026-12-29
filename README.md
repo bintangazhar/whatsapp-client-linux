@@ -1,4 +1,4 @@
-# WhatsApp Linux · Rust 2.0.0
+# WhatsApp Linux
 
 Unofficial Rust desktop client for WhatsApp Web. The native GTK4 and libadwaita
 window embeds Chromium via CEF. This project is independent of Meta.
@@ -77,10 +77,10 @@ The system browser fallback reuses the earlier `--chrome` directory at
 `~/.local/share`. Treat these directories as private. Log out in WhatsApp Web
 or unlink the device from your phone. Use the same browser for each profile.
 
-## Upgrading from 1.x
+## Upgrading from the previous client
 
-Existing browser profiles are preserved. Sessions from 1.x require a new QR
-login. The native desktop version includes tray and autostart settings.
+Existing browser profiles are preserved. Link your account again by QR code
+when switching to the native desktop client.
 Disable any previous autostart entry before switching.
 
 ## Build and test
