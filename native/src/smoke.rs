@@ -2,7 +2,9 @@
 use super::*;
 
 pub fn verify() {
-    let mut phase = -3;
+    let mut phase = -6;
+    // Opt in only on a disposable display. This replaces its clipboard.
+    let paste_test = std::env::var_os("WA_TEST_PASTE").is_some();
     let start = std::time::Instant::now();
     let mut since = start;
     glib::timeout_add_local(Duration::from_millis(250), move || {
@@ -20,31 +22,68 @@ pub fn verify() {
             return glib::ControlFlow::Continue;
         }
         match phase {
-            -3 => {
-                let js = "const probe = document.createElement('textarea'); probe.id='paste-probe'; probe.style='position:fixed;inset:0;width:300px;height:150px;z-index:2147483647'; document.body.append(probe); probe.focus()";
+            -6 => {
+                let js = r#"
+                    const probe = document.createElement('div');
+                    probe.contentEditable = 'true';
+                    probe.oninput = () => {
+                        if (probe.textContent === 'Paste café 🌻') document.title = '(713) paste ok';
+                    };
+                    probe.id = 'paste-probe';
+                    probe.style = 'position:fixed;inset:0;width:300px;height:150px;z-index:2147483647';
+                    document.body.append(probe);
+                    probe.focus();
+                "#;
                 browser().unwrap().main_frame().unwrap().execute_java_script(
                     Some(&CefString::from(js)), None, 1,
                 );
             }
-            -2 => {
+            -5 => {
                 let event = MouseEvent { x: 50, y: 50, ..Default::default() };
                 for up in [0, 1] {
                     host().unwrap().send_mouse_click_event(Some(&event), MouseButtonType::RIGHT, up, 1);
                 }
             }
-            -1 => {
+            -4 => {
                 let popup = ui(|u| u.picture.first_child())
                     .and_then(|w| w.downcast::<gtk::Popover>().ok());
                 let Some(popup) = popup else { return glib::ControlFlow::Continue };
-                assert!(popup.is_mapped());
+                if !popup.is_mapped() { return glib::ControlFlow::Continue; }
                 let items = popup.child().unwrap();
                 let mut buttons = std::iter::successors(items.first_child(), |w| w.next_sibling());
-                assert!(buttons.any(|w| w.widget_name() == "paste" && w.is_mapped()));
-                popup.popdown();
+                let button = buttons.find(|w| w.widget_name() == "paste" && w.is_mapped()).unwrap();
+                if paste_test {
+                    assert!(button.is_sensitive(), "Paste disabled");
+                    ui(|u| u.picture.clipboard().set_text("Paste café 🌻"));
+                    button.downcast::<gtk::Button>().unwrap().emit_clicked();
+                } else {
+                    popup.popdown();
+                    browser().unwrap().main_frame().unwrap().execute_java_script(
+                        Some(&CefString::from("probe.remove()")), None, 1,
+                    );
+                    eprintln!("PASS: right-click on editable field offers Paste");
+                    phase = -1;
+                }
+            }
+            -3 | -1 => {
+                // The title handler exposes the success marker as an unread count.
+                if !ui(|u| u.counts.borrow().get(&u.active.get()) == Some(&713)) {
+                    return glib::ControlFlow::Continue;
+                }
+                if phase == -1 {
+                    eprintln!("PASS: Ctrl+V inserted clipboard text");
+                    menu::quit();
+                    return glib::ControlFlow::Break;
+                }
+                eprintln!("PASS: menu inserted clipboard text");
                 browser().unwrap().main_frame().unwrap().execute_java_script(
-                    Some(&CefString::from("document.getElementById('paste-probe').remove()")), None, 1,
+                    Some(&CefString::from("probe.textContent=''; probe.focus(); document.title='empty'")), None, 1,
                 );
-                eprintln!("PASS: right-click on editable field offers Paste");
+            }
+            -2 => {
+                assert!(ui(|u| u.counts.borrow().get(&u.active.get()) != Some(&713)));
+                ui(|u| u.picture.clipboard().set_text("Paste café 🌻"));
+                input::key_event(None, gdk::Key::v, 55, gdk::ModifierType::CONTROL_MASK, true);
             }
             0 => {
                 let (w, h) = ui(|u| u.size.get());

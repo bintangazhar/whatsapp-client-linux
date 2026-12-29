@@ -22,18 +22,44 @@ pub fn target(id: Option<usize>) -> Option<BrowserHost> {
             .flatten(),
     }
 }
-fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, down: bool) {
+// Windowless Chromium can have a different clipboard backend from GTK.
+// Commit the entire string as text so line breaks never become Enter presses.
+fn paste(id: Option<usize>) {
+    let id = id.unwrap_or_else(|| ui(|u| u.active.get()));
+    let picture = ui(|u| {
+        u.detached.borrow().get(&id).map(|v| v.picture.clone())
+            .or_else(|| (u.active.get() == id).then(|| u.picture.clone()))
+    });
+    let Some(picture) = picture else { return };
+    let clipboard = picture.clipboard();
+    clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |result| {
+        if !picture.is_mapped() || !picture.has_focus() {
+            return;
+        }
+        if !ui(|u| u.active.get() == id || u.detached.borrow().contains_key(&id)) {
+            return;
+        }
+        let Some(h) = target(Some(id)) else { return };
+        if let Ok(Some(text)) = result {
+            h.set_focus(1);
+            let selection = cef::Range { from: u32::MAX, to: u32::MAX };
+            h.ime_commit_text(Some(&CefString::from(text.as_str())), Some(&selection), 0);
+        } else if let Some(frame) = h.browser().and_then(|b| b.focused_frame()) {
+            frame.paste();
+        }
+    });
+}
+
+pub(super) fn key_event(id: Option<usize>, key: Key, code: u32, state: Mods, down: bool) {
     let Some(h) = target(id) else { return };
     if key.to_lower() == Key::v
         && state.contains(Mods::CONTROL_MASK)
         && !state.intersects(Mods::SHIFT_MASK | Mods::ALT_MASK | Mods::SUPER_MASK)
     {
-        if let Some(frame) = h.browser().and_then(|b| b.focused_frame()) {
-            if down {
-                frame.paste();
-            }
-            return;
+        if down {
+            paste(id);
         }
+        return;
     }
     let ch = key.to_unicode().unwrap_or_default();
     let vk = match key {
@@ -185,18 +211,19 @@ wrap_context_menu_handler! {
                     .or_else(|| (u.active.get() == self.id).then(|| u.picture.clone()))
             });
             let Some(picture) = picture.filter(|p| p.is_mapped()) else { return 0 };
-            show_menu(&picture, density(Some(self.id)), params, model, callback.clone())
+            show_menu(&picture, self.id, params, model, callback.clone())
         }
     }
 }
 
 fn show_menu(
     picture: &gtk::Picture,
-    scale: f64,
+    id: usize,
     params: &ContextMenuParams,
     model: &MenuModel,
     callback: RunContextMenuCallback,
 ) -> i32 {
+    let scale = density(Some(id));
     let menu = gtk::Popover::builder().has_arrow(false).build();
     let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let selected = std::rc::Rc::new(Cell::new(None));
@@ -212,7 +239,9 @@ fn show_menu(
             button.set_widget_name("paste");
         }
         button.add_css_class("flat");
-        button.set_sensitive(model.is_enabled_at(index) != 0);
+        button.set_sensitive(model.is_enabled_at(index) != 0
+            || (command == MenuId::PASTE.get_raw() as i32 && params.is_editable() != 0
+                && picture.clipboard().formats().contains_type(String::static_type())));
         let choice = selected.clone();
         let popup = menu.downgrade();
         button.connect_clicked(move |_| {
@@ -238,7 +267,12 @@ fn show_menu(
             if let Some(parent) = menu.parent() {
                 parent.grab_focus();
             }
-            callback.cont(command, EventFlags::default());
+            if command == MenuId::PASTE.get_raw() as i32 {
+                callback.cancel();
+                glib::idle_add_local_once(move || paste(Some(id)));
+            } else {
+                callback.cont(command, EventFlags::default());
+            }
         } else {
             callback.cancel();
         }
