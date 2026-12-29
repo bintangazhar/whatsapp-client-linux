@@ -1,5 +1,5 @@
 Name:           whatsapp
-Version:        2.0.1
+Version:        2.0.0
 Release:        1%{?dist}
 Summary:        WhatsApp for Linux (Rust launcher)
 License:        MIT
