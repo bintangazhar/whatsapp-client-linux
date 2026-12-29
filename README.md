@@ -3,6 +3,18 @@
 Unofficial Rust desktop client for WhatsApp Web. The native GTK4 and libadwaita
 window embeds Chromium via CEF. This project is independent of Meta.
 
+[Download for Linux](https://github.com/bintangazhar/whatsapp-client-linux/releases/latest) · RPM, DEB, AppImage and tar archive for x86_64
+
+## Get started
+
+1. Open WhatsApp Linux. On your phone, choose **Linked devices → Link a device** and scan the QR code.
+2. Press **Ctrl+.** to open **Manage accounts**. Choose **Add account** to link another profile.
+3. Switch profiles from the top-left menu, or use the window icon beside an account to open it separately.
+
+<p align="center">
+  <img src="docs/screenshots/accounts.png" width="405" alt="WhatsApp accounts window showing tray settings, unread badges, WhatsApp and Work profiles, and the Add account button">
+</p>
+
 ## Run from source
 
 Install Rust, Cargo, pkg-config, GTK 4.10+ and libadwaita 1.4+ development
@@ -95,7 +107,9 @@ cargo test --locked --manifest-path native/Cargo.toml
 
 Run the appropriate packaging script on the target architecture. RPM requires
 rpmbuild, DEB requires dpkg-deb, and AppImage uses appimagetool on x86_64.
-AppImage still requires a host browser. The integration test uses simulated
+The scripts above package the launcher and require a system browser. The
+[release downloads](https://github.com/bintangazhar/whatsapp-client-linux/releases/latest) include the native client and Chromium.
+The integration test uses simulated
 browser commands and does not access your WhatsApp account.
 
 [MIT license](LICENSE)
