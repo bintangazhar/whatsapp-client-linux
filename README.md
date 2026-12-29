@@ -3,7 +3,19 @@
 Unofficial Rust desktop client for WhatsApp Web. The native GTK4 and libadwaita
 window embeds Chromium via CEF. This project is independent of Meta.
 
-[Download for Linux](https://github.com/bintangazhar/whatsapp-client-linux/releases/latest) · RPM, DEB, AppImage and tar archive for x86_64
+[Download for Linux](https://github.com/bintangazhar/whatsapp-client-linux/releases/latest) · RPM, DEB, Arch Linux, AppImage and tar archive for x86_64
+
+## Verify and install
+
+The release page includes a signed checksum list, an embedded RPM signature
+and a detached Arch Linux signature. Before importing the public key, check
+its fingerprint against `65F2 EAE8 DCBB F6C7 5CE8 2B49 42D1 BE1A 8B3D 425B`.
+
+On Arch Linux, follow the verification steps on the release page, then run
+`sudo pacman -U ./whatsapp-client-linux-bin-*.pkg.tar.zst` in a directory
+containing only the intended package and its signature. The
+[Arch binary package recipe](packaging/arch-bin/PKGBUILD) uses the published
+archive with embedded Chromium.
 
 ## Get started
 
