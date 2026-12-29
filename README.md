@@ -3,6 +3,8 @@
 Unofficial Rust desktop client for WhatsApp Web. The native GTK4 and libadwaita
 window embeds Chromium via CEF. This project is independent of Meta.
 
+Built with Codex & Claude Code. Both AI coding assistants helped develop this Linux client.
+
 [Download for Linux](https://github.com/bintangazhar/whatsapp-client-linux/releases/latest) · RPM, DEB, Arch Linux, AppImage and tar archive for x86_64
 
 ## Verify and install

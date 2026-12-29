@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="2.0.0"
+VERSION="2.0.1"
 case "$(uname -m)" in
     x86_64) ARCH=amd64 ;;
     aarch64) ARCH=arm64 ;;
