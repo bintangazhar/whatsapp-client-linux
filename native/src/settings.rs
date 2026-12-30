@@ -57,6 +57,16 @@ impl Ui {
     }
 }
 
+fn account_separator() -> gtk::Separator {
+    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+    line.set_opacity(0.55);
+    line.set_margin_top(2);
+    line.set_margin_bottom(2);
+    line.set_margin_start(10);
+    line.set_margin_end(10);
+    line
+}
+
 fn add_account_button() -> gtk::Button {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let label = gtk::Label::new(Some("Add account…"));
@@ -86,6 +96,7 @@ pub fn refresh() {
             ui(|u| u.picker.popdown());
             add_account()
         });
+        u.list.append(&account_separator());
         u.list.append(&add);
         if let Some(name) = u.current() {
             u.label.set_label(&u.display(&name))
@@ -287,7 +298,7 @@ pub fn dialog(privacy: bool) {
         toggle(&g, "Show unread badge in title bar", "", "title_badge");
         toggle(&g,"Release inactive accounts","When switching, close the previous account. Calls and notifications for it stop until reopened.","economy");
         let g = group("Accounts");
-        let account_list = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let account_list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         g.add(&account_list);
         for name in ui(|u| u.names()) {
             let row = adw::ActionRow::builder()
@@ -339,6 +350,7 @@ pub fn dialog(privacy: bool) {
             }
             add_account()
         });
+        account_list.append(&account_separator());
         account_list.append(&add);
     }
     win.present()
