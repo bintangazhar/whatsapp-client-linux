@@ -22,6 +22,44 @@ pub fn target(id: Option<usize>) -> Option<BrowserHost> {
             .flatten(),
     }
 }
+fn offers_files(clipboard: &gdk::Clipboard) -> bool {
+    let formats = clipboard.formats();
+    formats.contains_type(gdk::FileList::static_type())
+        || formats.contain_mime_type("text/uri-list")
+}
+
+fn offers_image(clipboard: &gdk::Clipboard) -> bool {
+    let formats = clipboard.formats();
+    formats.contains_type(gdk::Texture::static_type())
+        || formats.mime_types().iter().any(|mime| mime.starts_with("image/"))
+}
+
+fn paste_host(id: usize, picture: &gtk::Picture) -> Option<BrowserHost> {
+    if !picture.is_mapped() || !picture.is_focus() {
+        return None;
+    }
+    let current = ui(|u| {
+        let detached = u.detached.borrow();
+        detached.get(&id).map_or_else(
+            || u.active.get() == id && picture == &u.picture,
+            |view| picture == &view.picture,
+        )
+    });
+    current.then(|| target(Some(id))).flatten()
+}
+
+fn paste_image(host: &BrowserHost, texture: gdk::Texture) {
+    let Some(frame) = host.browser().and_then(|b| b.focused_frame()) else { return };
+    if !CefString::from(&frame.url()).to_string().starts_with("https://web.whatsapp.com/") {
+        return;
+    }
+    // Only base64 enters the script. Keep clipboard data out of temporary files.
+    let png = texture.save_to_png_bytes();
+    let encoded = glib::base64_encode(&png);
+    let script = include_str!("paste_image.js").replace("__PNG__", &encoded);
+    frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 1);
+}
+
 // Windowless Chromium can have a different clipboard backend from GTK.
 // Commit the entire string as text so line breaks never become Enter presses.
 fn paste(id: Option<usize>) {
@@ -32,14 +70,37 @@ fn paste(id: Option<usize>) {
     });
     let Some(picture) = picture else { return };
     let clipboard = picture.clipboard();
-    clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |result| {
-        if !picture.is_mapped() || !picture.has_focus() {
-            return;
-        }
-        if !ui(|u| u.active.get() == id || u.detached.borrow().contains_key(&id)) {
-            return;
-        }
-        let Some(h) = target(Some(id)) else { return };
+    if offers_files(&clipboard) {
+        clipboard.read_value_async(
+            gdk::FileList::static_type(), glib::Priority::DEFAULT, gtk::gio::Cancellable::NONE,
+            move |result| {
+                if paste_host(id, &picture).is_none() { return; }
+                let Ok(value) = result else { return };
+                let Ok(files) = value.get::<gdk::FileList>() else { return };
+                let detached = ui(|u| u.detached.borrow().contains_key(&id));
+                // Aim inside the conversation, clear of the sidebar and composer.
+                drop_files(detached.then_some(id), &files,
+                    picture.width() as f64 * 0.75, picture.height() as f64 * 0.5);
+            },
+        );
+    } else if offers_image(&clipboard) {
+        clipboard.read_texture_async(gtk::gio::Cancellable::NONE, move |result| {
+            let Some(h) = paste_host(id, &picture) else { return };
+            if let Ok(Some(texture)) = result {
+                h.set_focus(1);
+                paste_image(&h, texture);
+            } else {
+                paste_text(id, picture);
+            }
+        });
+    } else {
+        paste_text(id, picture);
+    }
+}
+
+fn paste_text(id: usize, picture: gtk::Picture) {
+    picture.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |result| {
+        let Some(h) = paste_host(id, &picture) else { return };
         if let Ok(Some(text)) = result {
             h.set_focus(1);
             let selection = cef::Range { from: u32::MAX, to: u32::MAX };
@@ -179,7 +240,74 @@ fn click(id: Option<usize>, g: &gtk::GestureClick, n: i32, x: f64, y: f64, up: i
         )
     }
 }
+
+fn drop_files(id: Option<usize>, files: &gdk::FileList, x: f64, y: f64) -> bool {
+    let Some(h) = target(id) else { return false };
+    let trusted = |host: &BrowserHost| host.browser().and_then(|b| b.main_frame())
+        .is_some_and(|f| CefString::from(&f.url()).to_string().starts_with("https://web.whatsapp.com/"));
+    if !trusted(&h) { return false; }
+    let Some(mut data) = drag_data_create() else { return false };
+    let files = files.files();
+    if files.is_empty() {
+        return false;
+    }
+    for file in files {
+        let Some(path) = file.path() else { return false };
+        if !path.is_file() {
+            return false;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return false };
+        let Some(path) = path.to_str() else { return false };
+        data.add_file(Some(&CefString::from(path)), Some(&CefString::from(name)));
+    }
+    let event = pointer(id, x, y, Mods::empty());
+    let copy = DragOperationsMask::from(sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY);
+    let account = id.unwrap_or_else(|| ui(|u| u.active.get()));
+    if ui(|u| u.drops.borrow().contains_key(&account)) {
+        return false;
+    }
+    ui(|u| u.drops.borrow_mut().insert(account, false));
+    h.set_focus(1);
+    h.drag_target_drag_enter(Some(&mut data), Some(&event), copy);
+    h.drag_target_drag_over(Some(&event), copy);
+
+    // Chromium reports the result of dragover asynchronously via update_drag_cursor.
+    let start = std::time::Instant::now();
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        let visible = ui(|u| match id {
+            Some(i) => u.detached.borrow().get(&i).is_some_and(|v| v.picture.is_mapped()),
+            None => u.active.get() == account && u.picture.is_mapped(),
+        });
+        let accepted = ui(|u| u.drops.borrow().get(&account).copied().unwrap_or(false));
+        // The chat mounts its drop zone after dragenter. Give Chromium time
+        // to hit-test it again before committing to the original element.
+        if visible && trusted(&h) && start.elapsed() < Duration::from_secs(2)
+            && (!accepted || start.elapsed() < Duration::from_millis(250)) {
+            h.drag_target_drag_over(Some(&event), copy);
+            return glib::ControlFlow::Continue;
+        }
+        ui(|u| u.drops.borrow_mut().remove(&account));
+        if visible && accepted && trusted(&h) {
+            h.drag_target_drop(Some(&event));
+        } else {
+            h.drag_target_drag_leave();
+        }
+        glib::ControlFlow::Break
+    });
+    true
+}
+
 pub fn bind(view: &gtk::Picture, id: Option<usize>) {
+    let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    drop.set_propagation_phase(gtk::PropagationPhase::Capture);
+    drop.connect_drop(move |controller, value, x, y| {
+        let Ok(files) = value.get::<gdk::FileList>() else { return false };
+        if let Some(widget) = controller.widget() {
+            widget.grab_focus();
+        }
+        drop_files(id, &files, x, y)
+    });
+    view.add_controller(drop);
     let motion = gtk::EventControllerMotion::new();
     let pos = std::rc::Rc::new(Cell::new((0., 0.)));
     let last = pos.clone();
@@ -285,7 +413,9 @@ fn show_menu(
         button.add_css_class("flat");
         button.set_sensitive(model.is_enabled_at(index) != 0
             || (command == MenuId::PASTE.get_raw() as i32 && params.is_editable() != 0
-                && picture.clipboard().formats().contains_type(String::static_type())));
+                && (offers_image(&picture.clipboard())
+                    || offers_files(&picture.clipboard())
+                    || picture.clipboard().formats().contains_type(String::static_type()))));
         let choice = selected.clone();
         let popup = menu.downgrade();
         button.connect_clicked(move |_| {

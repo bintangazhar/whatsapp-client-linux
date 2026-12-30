@@ -33,6 +33,7 @@ struct Ui {
     progress: gtk::ProgressBar,
     badge: gtk::Label,
     loaded: RefCell<std::collections::BTreeSet<usize>>,
+    drops: RefCell<BTreeMap<usize, bool>>,
     zoom: RefCell<BTreeMap<usize, f64>>,
     counts: RefCell<BTreeMap<usize, u32>>,
     list: gtk::Box,
@@ -123,6 +124,13 @@ wrap_render_handler! {
                     height: (height as f64 * scale).round() as i32,
                 };
             }
+        }
+        fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
+            ui(|u| {
+                if let Some(accepted) = u.drops.borrow_mut().get_mut(&self.id) {
+                    *accepted = operation.as_ref().0 & sys::cef_drag_operations_mask_t::DRAG_OPERATION_COPY.0 != 0;
+                }
+            });
         }
         fn on_paint(&self,_b:Option<&mut Browser>,kind:PaintElementType,_dirty:Option<&[Rect]>,buffer:*const u8,width:i32,height:i32){
             if buffer.is_null()||width<=0||height<=0||kind!=PaintElementType::VIEW{return}
@@ -443,6 +451,7 @@ fn build(root: PathBuf, app: &adw::Application) {
     }
     UI.with(|s| {
         s.set(Ui {
+            drops: RefCell::new(BTreeMap::new()),
             zoom: RefCell::new(BTreeMap::new()),
             prefs,
             header,

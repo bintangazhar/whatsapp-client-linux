@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-31
+
+### Fixed
+
+- The native client now accepts clipboard images, copied local files and file drops in chats, including detached windows.
+
 ### Security
 
 - Pinned CI actions and the downloaded AppImage builder. Documented the client threat model and browser update paths.

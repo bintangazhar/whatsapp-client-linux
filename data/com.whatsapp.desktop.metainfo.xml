@@ -54,6 +54,7 @@
   </content_rating>
 
   <releases>
+    <release version="2.0.1" date="2026-12-31"><description><p>Paste images and copied files into chats, or drag files from a file manager.</p></description></release>
     <release version="2.0.0" date="2026-12-29">
       <description><p>Rust desktop client with embedded Chromium, separate account profiles and corrected punctuation input.</p></description>
     </release>

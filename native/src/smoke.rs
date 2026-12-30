@@ -21,6 +21,7 @@ pub fn verify() {
         if !painted || ui(|u| u.pending.get()) {
             return glib::ControlFlow::Continue;
         }
+
         match phase {
             -6 => {
                 let js = r#"
@@ -29,14 +30,50 @@ pub fn verify() {
                     probe.oninput = () => {
                         if (probe.textContent === 'Paste café 🌻') document.title = '(713) paste ok';
                     };
+                    probe.onpaste = async e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const file = e.clipboardData.files[0];
+                        if (file?.type !== 'image/png') return;
+                        const bitmap = await createImageBitmap(file);
+                        if (bitmap.width === 2 && bitmap.height === 1)
+                            document.title = '(714) image ok';
+                    };
+                    probe.ondragenter = () => {
+                        setTimeout(() => probe.ondragover = e => e.preventDefault(), 100);
+                    };
+                    probe.ondrop = async e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const [a, b] = e.dataTransfer.files;
+                        if (a?.name === 'test one.txt' && b?.name === 'dua.txt' &&
+                            await a.text() === 'one' && await b.text() === 'two')
+                            document.title = document.title.startsWith('(715)') ? '(716) pasted' : '(715) files ok';
+                    };
                     probe.id = 'paste-probe';
-                    probe.style = 'position:fixed;inset:0;width:300px;height:150px;z-index:2147483647';
+                    probe.style = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647';
                     document.body.append(probe);
                     probe.focus();
+                    document.title = "(711) ready";
                 "#;
                 browser().unwrap().main_frame().unwrap().execute_java_script(
                     Some(&CefString::from(js)), None, 1,
                 );
+            }
+            -5 if std::env::var_os("WA_TEST_ATTACHMENTS").is_some() => {
+                if !ui(|u| u.counts.borrow().get(&u.active.get()) == Some(&711)) {
+                    return glib::ControlFlow::Continue;
+                }
+                ui(|u| u.picture.grab_focus());
+                let texture = gdk::MemoryTexture::new(
+                    2, 1, gdk::MemoryFormat::R8g8b8a8,
+                    &glib::Bytes::from_static(&[255, 0, 0, 255, 0, 0, 255, 255]), 8,
+                );
+                ui(|u| u.picture.clipboard().set_texture(&texture));
+                input::key_event(None, gdk::Key::v, 55, gdk::ModifierType::CONTROL_MASK, true);
+                phase = 10;
+                since = std::time::Instant::now();
+                return glib::ControlFlow::Continue;
             }
             -5 => {
                 let event = MouseEvent { x: 50, y: 50, ..Default::default() };
@@ -84,6 +121,49 @@ pub fn verify() {
                 assert!(ui(|u| u.counts.borrow().get(&u.active.get()) != Some(&713)));
                 ui(|u| u.picture.clipboard().set_text("Paste café 🌻"));
                 input::key_event(None, gdk::Key::v, 55, gdk::ModifierType::CONTROL_MASK, true);
+            }
+            10 => {
+                if !ui(|u| u.counts.borrow().get(&u.active.get()) == Some(&714)) {
+                    return glib::ControlFlow::Continue;
+                }
+                eprintln!("PASS: pasted PNG decoded in editable field");
+                let files = [("test one.txt", "one"), ("dua.txt", "two")].map(|(name, text)| {
+                    let path = ui(|u| u.root.join(name));
+                    std::fs::write(&path, text).unwrap();
+                    gtk::gio::File::for_path(path)
+                });
+                if std::env::var_os("WA_EXTERNAL_DROP").is_some() {
+                    eprintln!("Ready for external drop in {}", ui(|u| u.root.display().to_string()));
+                    phase = 11;
+                    return glib::ControlFlow::Continue;
+                }
+                let list = gdk::FileList::from_array(&files);
+                let controllers = ui(|u| u.picture.observe_controllers());
+                let drop = controllers.iter::<glib::Object>()
+                    .find_map(|c| c.ok()?.downcast::<gtk::DropTarget>().ok()).unwrap();
+                let value = glib::BoxedValue(list.to_value());
+                assert!(drop.emit_by_name::<bool>("drop", &[&value, &50.0f64, &50.0f64]));
+            }
+            11 => {
+                if !ui(|u| u.counts.borrow().get(&u.active.get()) == Some(&715)) {
+                    return glib::ControlFlow::Continue;
+                }
+                eprintln!("PASS: Chromium read both dropped files");
+                let files = ["test one.txt", "dua.txt"].map(|name|
+                    gtk::gio::File::for_path(ui(|u| u.root.join(name))));
+                let uris = files.map(|file| file.uri().to_string()).join("\r\n");
+                let provider = gdk::ContentProvider::for_bytes(
+                    "text/uri-list", &glib::Bytes::from_owned(uris.into_bytes()));
+                ui(|u| u.picture.clipboard().set_content(Some(&provider)).unwrap());
+                input::key_event(None, gdk::Key::v, 55, gdk::ModifierType::CONTROL_MASK, true);
+            }
+            12 => {
+                if !ui(|u| u.counts.borrow().get(&u.active.get()) == Some(&716)) {
+                    return glib::ControlFlow::Continue;
+                }
+                eprintln!("PASS: pasted two files from URI list");
+                menu::quit();
+                return glib::ControlFlow::Break;
             }
             0 => {
                 let (w, h) = ui(|u| u.size.get());
