@@ -64,14 +64,7 @@ fn add_account_button() -> gtk::Button {
     label.set_hexpand(true);
     row.append(&label);
 
-    let plus = gtk::Image::from_icon_name("list-add-symbolic");
-    plus.set_pixel_size(16);
-    let frame = gtk::Frame::new(None);
-    frame.add_css_class("account-plus");
-    frame.set_size_request(28, 22);
-    frame.set_valign(gtk::Align::Center);
-    frame.set_child(Some(&plus));
-    row.append(&frame);
+    row.append(&gtk::Image::from_icon_name("list-add-symbolic"));
 
     let button = gtk::Button::new();
     button.set_child(Some(&row));
@@ -338,7 +331,7 @@ pub fn dialog(privacy: bool) {
         }
         let add = add_account_button();
         add.set_margin_start(2);
-        add.set_margin_end(5);
+        add.set_margin_end(11);
         let weak = win.downgrade();
         add.connect_clicked(move |_| {
             if let Some(w) = weak.upgrade() {
