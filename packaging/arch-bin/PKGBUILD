@@ -1,6 +1,6 @@
 pkgname=whatsapp-client-linux-bin
 pkgver=2.0.1
-pkgrel=2
+pkgrel=1
 pkgdesc="Unofficial GTK4 WhatsApp client with embedded Chromium"
 arch=('x86_64')
 url="https://github.com/bintangazhar/whatsapp-client-linux"
@@ -9,15 +9,15 @@ depends=('libadwaita' 'gtk4' 'nss' 'alsa-lib' 'libcups' 'mesa' 'libxcomposite' '
 provides=("whatsapp-client-linux=$pkgver")
 conflicts=('whatsapp-client-linux')
 options=('!strip' '!debug')
-source=("$url/releases/download/v$pkgver-r2/WhatsApp-$pkgver-linux-x86_64.tar.zst"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/8d04279b40297cff3ffb6f3c92e9c964d2abfdff/data/com.whatsapp.desktop"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/8d04279b40297cff3ffb6f3c92e9c964d2abfdff/data/com.whatsapp.desktop-symbolic.svg"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/8d04279b40297cff3ffb6f3c92e9c964d2abfdff/data/com.whatsapp.desktop.metainfo.xml"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/8d04279b40297cff3ffb6f3c92e9c964d2abfdff/data/com.whatsapp.desktop.png"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/8d04279b40297cff3ffb6f3c92e9c964d2abfdff/data/com.whatsapp.desktop.svg"
+source=("$url/releases/download/v$pkgver/WhatsApp-$pkgver-linux-x86_64.tar.zst"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/976722101544b7ac6d55af7d009d0daccbef1cab/data/com.whatsapp.desktop"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/976722101544b7ac6d55af7d009d0daccbef1cab/data/com.whatsapp.desktop-symbolic.svg"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/976722101544b7ac6d55af7d009d0daccbef1cab/data/com.whatsapp.desktop.metainfo.xml"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/976722101544b7ac6d55af7d009d0daccbef1cab/data/com.whatsapp.desktop.png"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/976722101544b7ac6d55af7d009d0daccbef1cab/data/com.whatsapp.desktop.svg"
 )
 sha256sums=(
-464711e7e1c2d9fc40dd8fa9871f468f245e982cc1adfb775e2d917d890ef6e3
+0fdb6ab92f6e8dd4a8bc61a4823ed30b862cc5fa310f627240ce1302b035f4e7
 b9240d311a0978537fb7010954c78d3bc924d15d97e1b15a1147515aab64d9c8
 fdad2a7bcd6c9ecc2491cedc20ade7ac483b2e1452461001b10fefa48f8e372d
 40fb64d086d5e898c9d7e2d23fd268fc4cf643cc250e17f6a6fbcfefaff8f9d3
