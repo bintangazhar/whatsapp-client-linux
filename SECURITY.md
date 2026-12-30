@@ -7,7 +7,7 @@ Please **do not** open a public issue for security vulnerabilities.
 Report privately through GitHub's
 [private vulnerability reporting](https://github.com/bintangazhar/whatsapp-client-linux/security/advisories/new)
 (a maintainer will respond there), or contact the maintainer at
-bintangazhar444@gmail.com with “SECURITY” in the subject.
+dev@bintang.me with “SECURITY” in the subject.
 
 Please include: affected version, affected component (launcher, packaging,
 permissions handling, …), reproduction steps, and impact assessment if known.
