@@ -1,5 +1,5 @@
 pkgname=whatsapp-client-linux-bin
-pkgver=2.0.0
+pkgver=2.0.1
 pkgrel=1
 pkgdesc="Unofficial GTK4 WhatsApp client with embedded Chromium"
 arch=('x86_64')
@@ -10,17 +10,17 @@ provides=("whatsapp-client-linux=$pkgver")
 conflicts=('whatsapp-client-linux')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/WhatsApp-$pkgver-linux-x86_64.tar.zst"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/4313d7ea34888da6f5d4cc71766ee281817f74b7/data/com.whatsapp.desktop"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/4313d7ea34888da6f5d4cc71766ee281817f74b7/data/com.whatsapp.desktop-symbolic.svg"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/4313d7ea34888da6f5d4cc71766ee281817f74b7/data/com.whatsapp.desktop.metainfo.xml"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/4313d7ea34888da6f5d4cc71766ee281817f74b7/data/com.whatsapp.desktop.png"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/4313d7ea34888da6f5d4cc71766ee281817f74b7/data/com.whatsapp.desktop.svg"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/e770cbd2faf8511e82391afe724a769f6241a4e5/data/com.whatsapp.desktop"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/e770cbd2faf8511e82391afe724a769f6241a4e5/data/com.whatsapp.desktop-symbolic.svg"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/e770cbd2faf8511e82391afe724a769f6241a4e5/data/com.whatsapp.desktop.metainfo.xml"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/e770cbd2faf8511e82391afe724a769f6241a4e5/data/com.whatsapp.desktop.png"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/e770cbd2faf8511e82391afe724a769f6241a4e5/data/com.whatsapp.desktop.svg"
 )
 sha256sums=(
-40857635720f9ddbe230b69dc62a2c281cbdcab2b15b57d326e0036ec5405d65
+cc186e17c7eb95452c4283ceb601166827d6d2d1fb3053111ec54cd362520a30
 b9240d311a0978537fb7010954c78d3bc924d15d97e1b15a1147515aab64d9c8
 fdad2a7bcd6c9ecc2491cedc20ade7ac483b2e1452461001b10fefa48f8e372d
-2dfe32566d28a65d01aaf693cb11d62c53797ca8e99e4c82e3eb55ca344d8e65
+40fb64d086d5e898c9d7e2d23fd268fc4cf643cc250e17f6a6fbcfefaff8f9d3
 8babeea95531bc9a0a4c6597feb3cccd5247d15d70d0a9dd7a14a0297a96126f
 9bb01786383526806e8f596bca8426bc79c54b7f98c6021070d2224b642c6641
 )

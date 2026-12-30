@@ -1,6 +1,6 @@
 # Maintainer: Bintang Azhar <bintangazhar444@gmail.com>
 pkgname=whatsapp-client-linux
-pkgver=2.0.0
+pkgver=2.0.1
 pkgrel=1
 pkgdesc="Native WhatsApp client for Linux (Rust), unofficial"
 arch=('x86_64' 'aarch64')
@@ -8,7 +8,7 @@ url="https://github.com/bintangazhar/whatsapp-client-linux"
 license=('MIT')
 depends=('chromium' 'zenity')
 makedepends=('git' 'cargo')
-_commit=4313d7ea34888da6f5d4cc71766ee281817f74b7 # v2.0.0
+_commit=e770cbd2faf8511e82391afe724a769f6241a4e5 # v2.0.1
 source=("$pkgname::git+$url.git#commit=$_commit")
 sha256sums=('SKIP')
 
