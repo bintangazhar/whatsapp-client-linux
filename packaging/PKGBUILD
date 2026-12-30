@@ -8,7 +8,7 @@ url="https://github.com/bintangazhar/whatsapp-client-linux"
 license=('MIT')
 depends=('chromium' 'zenity')
 makedepends=('git' 'cargo')
-_commit=2d316c19986ae5e2fb8cdb09458b10997f265fcf # v2.0.1
+_commit=0629861b187e1f28d748650a5a56cb8b00e51d1f # v2.0.1
 source=("$pkgname::git+$url.git#commit=$_commit")
 sha256sums=('SKIP')
 

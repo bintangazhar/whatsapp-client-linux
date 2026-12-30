@@ -10,14 +10,14 @@ provides=("whatsapp-client-linux=$pkgver")
 conflicts=('whatsapp-client-linux')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/WhatsApp-$pkgver-linux-x86_64.tar.zst"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/2d316c19986ae5e2fb8cdb09458b10997f265fcf/data/com.whatsapp.desktop"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/2d316c19986ae5e2fb8cdb09458b10997f265fcf/data/com.whatsapp.desktop-symbolic.svg"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/2d316c19986ae5e2fb8cdb09458b10997f265fcf/data/com.whatsapp.desktop.metainfo.xml"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/2d316c19986ae5e2fb8cdb09458b10997f265fcf/data/com.whatsapp.desktop.png"
-  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/2d316c19986ae5e2fb8cdb09458b10997f265fcf/data/com.whatsapp.desktop.svg"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/0629861b187e1f28d748650a5a56cb8b00e51d1f/data/com.whatsapp.desktop"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/0629861b187e1f28d748650a5a56cb8b00e51d1f/data/com.whatsapp.desktop-symbolic.svg"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/0629861b187e1f28d748650a5a56cb8b00e51d1f/data/com.whatsapp.desktop.metainfo.xml"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/0629861b187e1f28d748650a5a56cb8b00e51d1f/data/com.whatsapp.desktop.png"
+  "https://raw.githubusercontent.com/bintangazhar/whatsapp-client-linux/0629861b187e1f28d748650a5a56cb8b00e51d1f/data/com.whatsapp.desktop.svg"
 )
 sha256sums=(
-c2df38bc7d15b29549b557206973751fd2c68b3a29fbcd83e68f2a10da38d3ec
+982f04fc46a147bb70d5350dc92af83f55da2a5da569eeebe3465412ad70fbda
 b9240d311a0978537fb7010954c78d3bc924d15d97e1b15a1147515aab64d9c8
 fdad2a7bcd6c9ecc2491cedc20ade7ac483b2e1452461001b10fefa48f8e372d
 40fb64d086d5e898c9d7e2d23fd268fc4cf643cc250e17f6a6fbcfefaff8f9d3
