@@ -30,34 +30,39 @@ pub fn verify() {
                     probe.oninput = () => {
                         if (probe.textContent === 'Paste café 🌻') document.title = '(713) paste ok';
                     };
+                    // Require the same composer paste path for a native drop and Ctrl+V.
+                    // A bare DOM drop is insufficient to open a chat attachment preview.
+                    let batches = 0;
+                    let marker = '(711) ready';
+                    const mark = text => document.title = marker = text;
                     probe.onpaste = async e => {
                         e.preventDefault();
                         e.stopPropagation();
-                        const file = e.clipboardData.files[0];
-                        if (file?.type !== 'image/png') return;
-                        const bitmap = await createImageBitmap(file);
-                        if (bitmap.width === 2 && bitmap.height === 1)
-                            document.title = '(714) image ok';
-                    };
-                    probe.ondragenter = () => {
-                        setTimeout(() => probe.ondragover = e => e.preventDefault(), 100);
-                    };
-                    probe.ondrop = async e => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const [a, b] = e.dataTransfer.files;
-                        if (a?.name === 'test one.txt' && b?.name === 'dua.txt' &&
-                            await a.text() === 'one' && await b.text() === 'two')
-                            document.title = document.title.startsWith('(715)') ? '(716) pasted' : '(715) files ok';
+                        const [a, b] = e.clipboardData.files;
+                        if (a?.type === 'image/png') {
+                            const bitmap = await createImageBitmap(a);
+                            if (bitmap.width === 2 && bitmap.height === 1)
+                                mark('(714) image ok');
+                        } else if (a?.name === 'test one.txt' && b?.name === 'dua.txt' &&
+                            await a.text() === 'one' && await b.text() === 'two') {
+                            mark(++batches === 1 ? '(715) files ok' : '(716) pasted');
+                        }
                     };
                     probe.id = 'paste-probe';
                     probe.style = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647';
-                    document.body.append(probe);
+                    const footer = document.createElement('footer');
+                    document.body.prepend(footer);
+                    footer.append(probe);
                     probe.focus();
-                    document.title = "(711) ready";
+                    mark(marker);
                 "#;
+                let js = if std::env::var_os("WA_TEST_ATTACHMENTS").is_some() {
+                    format!("{js}\nsetInterval(() => document.title = marker, 200);")
+                } else {
+                    js.to_owned()
+                };
                 browser().unwrap().main_frame().unwrap().execute_java_script(
-                    Some(&CefString::from(js)), None, 1,
+                    Some(&CefString::from(js.as_str())), None, 1,
                 );
             }
             -5 if std::env::var_os("WA_TEST_ATTACHMENTS").is_some() => {
@@ -152,8 +157,13 @@ pub fn verify() {
                 let files = ["test one.txt", "dua.txt"].map(|name|
                     gtk::gio::File::for_path(ui(|u| u.root.join(name))));
                 let uris = files.map(|file| file.uri().to_string()).join("\r\n");
+                let (mime, contents) = if std::env::var_os("WA_TEST_GNOME").is_some() {
+                    ("x-special/gnome-copied-files", format!("copy\n{}", uris.replace('\r', "")))
+                } else {
+                    ("text/uri-list", uris)
+                };
                 let provider = gdk::ContentProvider::for_bytes(
-                    "text/uri-list", &glib::Bytes::from_owned(uris.into_bytes()));
+                    mime, &glib::Bytes::from_owned(contents.into_bytes()));
                 ui(|u| u.picture.clipboard().set_content(Some(&provider)).unwrap());
                 input::key_event(None, gdk::Key::v, 55, gdk::ModifierType::CONTROL_MASK, true);
             }
@@ -161,7 +171,7 @@ pub fn verify() {
                 if !ui(|u| u.counts.borrow().get(&u.active.get()) == Some(&716)) {
                     return glib::ControlFlow::Continue;
                 }
-                eprintln!("PASS: pasted two files from URI list");
+                eprintln!("PASS: pasted two files from clipboard");
                 menu::quit();
                 return glib::ControlFlow::Break;
             }

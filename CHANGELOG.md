@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The native client now accepts clipboard images, copied local files and file drops in chats, including detached windows.
+- Revision 2 routes dropped and copied files to the chat composer so WhatsApp opens the attachment preview. It also reads the GNOME file clipboard format.
+- The native client supports pasting clipboard images into chats.
 
 ### Security
 

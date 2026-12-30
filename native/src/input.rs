@@ -22,10 +22,48 @@ pub fn target(id: Option<usize>) -> Option<BrowserHost> {
             .flatten(),
     }
 }
+const GNOME_FILES: &str = "x-special/gnome-copied-files";
+
+fn gnome_files(bytes: &[u8]) -> Option<gdk::FileList> {
+    let mut lines = std::str::from_utf8(bytes).ok()?.lines();
+    if !matches!(lines.next(), Some("copy" | "cut")) {
+        return None;
+    }
+    let files = lines.map(|uri| {
+        if !uri.starts_with("file:///") || uri.contains('\0') {
+            return None;
+        }
+        Some(gtk::gio::File::for_uri(uri))
+    }).collect::<Option<Vec<_>>>()?;
+    (!files.is_empty()).then(|| gdk::FileList::from_array(&files))
+}
+
+async fn clipboard_files(clipboard: &gdk::Clipboard) -> Option<gdk::FileList> {
+    let priority = glib::Priority::DEFAULT;
+    let formats = clipboard.formats();
+    if formats.contains_type(gdk::FileList::static_type()) || formats.contain_mime_type("text/uri-list") {
+        let value = clipboard.read_value_future(gdk::FileList::static_type(), priority).await.ok()?;
+        return value.get().ok();
+    }
+    // Some file managers offer only the GNOME action followed by local URIs.
+    // Limit the list itself, never copy attachment contents into the UI process.
+    let (stream, _) = clipboard.read_future(&[GNOME_FILES], priority).await.ok()?;
+    let mut bytes = Vec::new();
+    while bytes.len() <= 1024 * 1024 {
+        let chunk = stream.read_bytes_future(8192, priority).await.ok()?;
+        if chunk.is_empty() {
+            return gnome_files(&bytes);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    None
+}
+
 fn offers_files(clipboard: &gdk::Clipboard) -> bool {
     let formats = clipboard.formats();
     formats.contains_type(gdk::FileList::static_type())
         || formats.contain_mime_type("text/uri-list")
+        || formats.contain_mime_type(GNOME_FILES)
 }
 
 fn offers_image(clipboard: &gdk::Clipboard) -> bool {
@@ -71,18 +109,13 @@ fn paste(id: Option<usize>) {
     let Some(picture) = picture else { return };
     let clipboard = picture.clipboard();
     if offers_files(&clipboard) {
-        clipboard.read_value_async(
-            gdk::FileList::static_type(), glib::Priority::DEFAULT, gtk::gio::Cancellable::NONE,
-            move |result| {
-                if paste_host(id, &picture).is_none() { return; }
-                let Ok(value) = result else { return };
-                let Ok(files) = value.get::<gdk::FileList>() else { return };
-                let detached = ui(|u| u.detached.borrow().contains_key(&id));
-                // Aim inside the conversation, clear of the sidebar and composer.
-                drop_files(detached.then_some(id), &files,
-                    picture.width() as f64 * 0.75, picture.height() as f64 * 0.5);
-            },
-        );
+        glib::spawn_future_local(async move {
+            let Some(files) = clipboard_files(&clipboard).await else { return };
+            if paste_host(id, &picture).is_none() { return; }
+            let detached = ui(|u| u.detached.borrow().contains_key(&id));
+            drop_files(detached.then_some(id), &files,
+                picture.width() as f64 * 0.75, picture.height() as f64 * 0.5);
+        });
     } else if offers_image(&clipboard) {
         clipboard.read_texture_async(gtk::gio::Cancellable::NONE, move |result| {
             let Some(h) = paste_host(id, &picture) else { return };
@@ -266,6 +299,10 @@ fn drop_files(id: Option<usize>, files: &gdk::FileList, x: f64, y: f64) -> bool 
     if ui(|u| u.drops.borrow().contains_key(&account)) {
         return false;
     }
+    let Some(frame) = h.browser().and_then(|b| b.main_frame()) else { return false };
+    frame.execute_java_script(
+        Some(&CefString::from(include_str!("drop_to_composer.js"))), None, 1,
+    );
     ui(|u| u.drops.borrow_mut().insert(account, false));
     h.set_focus(1);
     h.drag_target_drag_enter(Some(&mut data), Some(&event), copy);
