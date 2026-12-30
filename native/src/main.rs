@@ -367,6 +367,11 @@ fn popup(btn: &gtk::MenuButton) -> gtk::Box {
     list
 }
 fn build(root: PathBuf, app: &adw::Application) {
+    let css = gtk::CssProvider::new();
+    css.load_from_data("frame.account-plus { border-radius: 5px; }");
+    gtk::style_context_add_provider_for_display(
+        &gdk::Display::default().unwrap(), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
     let window = adw::Window::builder()
         .application(app)
         .title("WhatsApp")

@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Revision 2 routes dropped and copied files to the chat composer so WhatsApp opens the attachment preview. It also reads the GNOME file clipboard format.
+- The native client routes dropped and copied files to the chat composer so WhatsApp opens the attachment preview. It also reads the GNOME file clipboard format.
 - The native client supports pasting clipboard images into chats.
+- Aligned Add account with account names and added a boxed plus icon on the right.
 
 ### Security
 

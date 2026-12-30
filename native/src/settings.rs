@@ -56,6 +56,30 @@ impl Ui {
         names
     }
 }
+
+fn add_account_button() -> gtk::Button {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let label = gtk::Label::new(Some("Add account…"));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    row.append(&label);
+
+    let plus = gtk::Image::from_icon_name("list-add-symbolic");
+    plus.set_pixel_size(16);
+    let frame = gtk::Frame::new(None);
+    frame.add_css_class("account-plus");
+    frame.set_size_request(28, 22);
+    frame.set_valign(gtk::Align::Center);
+    frame.set_child(Some(&plus));
+    row.append(&frame);
+
+    let button = gtk::Button::new();
+    button.set_child(Some(&row));
+    button.add_css_class("flat");
+    button.set_hexpand(true);
+    button
+}
+
 pub fn refresh() {
     ui(|u| {
         while let Some(child) = u.list.first_child() {
@@ -64,8 +88,7 @@ pub fn refresh() {
         for name in u.names() {
             add_row(&name)
         }
-        let add = gtk::Button::with_label("Add account…");
-        add.add_css_class("flat");
+        let add = add_account_button();
         add.connect_clicked(|_| {
             ui(|u| u.picker.popdown());
             add_account()
@@ -313,7 +336,9 @@ pub fn dialog(privacy: bool) {
             }
             account_list.append(&row);
         }
-        let add = gtk::Button::with_label("Add account…");
+        let add = add_account_button();
+        add.set_margin_start(2);
+        add.set_margin_end(5);
         let weak = win.downgrade();
         add.connect_clicked(move |_| {
             if let Some(w) = weak.upgrade() {
